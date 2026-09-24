@@ -1,0 +1,5 @@
+/.env
+/.phpunit.cache/
+/storage/logs/*.log
+!/storage/logs/.gitkeep
+

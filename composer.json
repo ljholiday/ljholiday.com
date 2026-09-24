@@ -1,0 +1,22 @@
+{
+    "name": "ljholiday/website",
+    "description": "The ljholiday.com application and its small PSR-4 web framework.",
+    "type": "project",
+    "require": {
+        "php": "^8.2",
+        "psr/container": "^2.0",
+        "vlucas/phpdotenv": "^5.6"
+    },
+    "autoload": {
+        "psr-4": {
+            "LjHoliday\\App\\": "src/App/",
+            "LjHoliday\\Framework\\": "src/Framework/"
+        }
+    },
+    "scripts": {
+        "test": "php tests/run.php"
+    },
+    "config": {
+        "sort-packages": true
+    }
+}

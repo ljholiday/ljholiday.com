@@ -1,0 +1,16 @@
+#!/usr/bin/env php
+<?php
+
+declare(strict_types=1);
+
+$app = require dirname(__DIR__) . '/bootstrap/app.php';
+$command = $argv[1] ?? 'help';
+
+if ($command === 'route:list') {
+    foreach ($app->router()->routes() as $route) {
+        printf("%-6s %-24s %s\n", $route->method, $route->path, $route->name ?? '');
+    }
+    exit(0);
+}
+
+fwrite(STDOUT, "Available commands:\n  route:list\n");
