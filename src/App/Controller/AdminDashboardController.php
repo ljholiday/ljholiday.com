@@ -18,6 +18,8 @@ use LjHoliday\App\Business\ProductRepository;
 use LjHoliday\App\Commerce\OrderRepository;
 use LjHoliday\App\Commerce\StripeGateway;
 use LjHoliday\App\Communications\MessageRepository;
+use LjHoliday\App\Tasks\TaskQueue;
+use LjHoliday\Framework\Application;
 use LjHoliday\Framework\Http\Request;
 use LjHoliday\Framework\Http\Response;
 use LjHoliday\Framework\View\View;
@@ -28,6 +30,7 @@ final class AdminDashboardController
     public function __construct(
         private readonly AdminSession $session,
         private readonly View $view,
+        private readonly Application $app,
         private readonly OperationalSettings $settings,
         private readonly AgentProposalRepository $proposals,
         private readonly LedgerRepository $ledger,
@@ -41,18 +44,71 @@ final class AdminDashboardController
         private readonly ProspectRepository $prospects,
         private readonly MessageRepository $messages,
         private readonly OrderRepository $orders,
+        private readonly TaskQueue $tasks,
     ) {
     }
 
     public function index(Request $request): Response
     {
+        $stripeBalance = $this->stripeBalance();
+
         return Response::html($this->view->render('admin.dashboard', [
             'title' => 'Admin',
             'csrfToken' => $this->session->csrfToken(),
-            'financials' => $this->financials(),
+            'financials' => $this->financials($stripeBalance),
             'activity' => $this->activity(),
             'commerce' => $this->commerce(),
+            'infrastructure' => $this->infrastructure($stripeBalance),
         ]));
+    }
+
+    /**
+     * System load, memory, disk, queue health and provider reachability -- the last of these
+     * reported from configuration presence and the most recent real activity already on file,
+     * never from a fresh live call made just to render this page (the one exception, the Stripe
+     * balance, is already made once for Financials and its result reused here, not repeated).
+     */
+    private function infrastructure(?array $stripeBalance): array
+    {
+        $memory = $this->systemMemory();
+        $disk = ['free_bytes' => disk_free_space(BASE_PATH), 'total_bytes' => disk_total_space(BASE_PATH)];
+
+        return [
+            'load' => sys_getloadavg(),
+            'memory' => $memory,
+            'disk' => $disk,
+            'queue' => [
+                'counts' => $this->tasks->countsByStatus(),
+                'recent_failed' => $this->tasks->recentFailed(10),
+            ],
+            'providers' => [
+                'frontier_ai' => (string) $this->app->config('model.tiers.frontier.provider') !== '',
+                'search' => (string) $this->app->config('research.search_api_key') !== '',
+                'outbound_mail' => (bool) $this->app->config('communications.outbound_enabled'),
+                'stripe' => $this->stripe->checkoutEnabled(),
+                'stripe_reachable' => $stripeBalance !== null && !$stripeBalance['error'],
+            ],
+        ];
+    }
+
+    /** @return array{total_bytes: int, available_bytes: int}|null Linux-only (/proc/meminfo); null elsewhere rather than a guess. */
+    private function systemMemory(): ?array
+    {
+        if (!is_readable('/proc/meminfo')) {
+            return null;
+        }
+
+        $lines = file('/proc/meminfo', FILE_IGNORE_NEW_LINES);
+        $values = [];
+        foreach ($lines as $line) {
+            if (preg_match('/^(MemTotal|MemAvailable):\s+(\d+)\s+kB$/', $line, $match)) {
+                $values[$match[1]] = (int) $match[2] * 1024;
+            }
+        }
+
+        return isset($values['MemTotal'], $values['MemAvailable'])
+            ? ['total_bytes' => $values['MemTotal'], 'available_bytes' => $values['MemAvailable']]
+            : null;
     }
 
     private function commerce(): array
@@ -78,7 +134,7 @@ final class AdminDashboardController
     }
 
     /** Mirrors `bin/console agent:report`'s own operating-capital formula -- the single source of truth for what the agent has actually spent, duplicated here rather than abstracted, consistent with how that formula already appears three times in the codebase. */
-    private function financials(): array
+    private function financials(?array $stripeBalance): array
     {
         $dailyBudgetCents = (float) $this->settings->get('ai_daily_budget_cents', '0');
         $totalCapitalCents = (float) $this->settings->get('total_operating_capital_cents', '0');
@@ -103,7 +159,7 @@ final class AdminDashboardController
             'net_cents' => $allLedgerTotals['net_cents'],
             'by_product' => $this->ledger->totalsByProduct(),
             'recent_entries' => $this->ledger->recent(15),
-            'stripe_balance' => $this->stripeBalance(),
+            'stripe_balance' => $stripeBalance,
         ];
     }
 

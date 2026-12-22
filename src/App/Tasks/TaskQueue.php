@@ -137,4 +137,25 @@ final class TaskQueue
 
         return $statement->fetchAll();
     }
+
+    /** Counts only, for a health summary -- never loads every row just to total them. @return array<string, int> */
+    public function countsByStatus(): array
+    {
+        $counts = ['pending' => 0, 'running' => 0, 'done' => 0, 'failed' => 0];
+        foreach ($this->db->query('SELECT status, COUNT(*) AS n FROM tasks GROUP BY status')->fetchAll() as $row) {
+            $counts[$row['status']] = (int) $row['n'];
+        }
+
+        return $counts;
+    }
+
+    /** @return list<array<string, mixed>> */
+    public function recentFailed(int $limit = 10): array
+    {
+        $statement = $this->db->prepare("SELECT * FROM tasks WHERE status = 'failed' ORDER BY updated_at DESC LIMIT ?");
+        $statement->bindValue(1, $limit, PDO::PARAM_INT);
+        $statement->execute();
+
+        return $statement->fetchAll();
+    }
 }

@@ -279,6 +279,63 @@
                 </tbody>
             </table>
         </section>
+
+        <section>
+            <h2>Infrastructure</h2>
+
+            <dl>
+                <dt>System load (1 / 5 / 15 min)</dt>
+                <dd><?= implode(' / ', array_map(static fn (float $v): string => number_format($v, 2), $infrastructure['load'])) ?></dd>
+                <dt>Memory</dt>
+                <dd>
+                    <?php if ($infrastructure['memory'] === null): ?>
+                        not available
+                    <?php else: ?>
+                        <?= number_format(($infrastructure['memory']['total_bytes'] - $infrastructure['memory']['available_bytes']) / 1024 / 1024 / 1024, 2) ?> GB used
+                        of <?= number_format($infrastructure['memory']['total_bytes'] / 1024 / 1024 / 1024, 2) ?> GB
+                    <?php endif; ?>
+                </dd>
+                <dt>Disk</dt>
+                <dd>
+                    <?php if ($infrastructure['disk']['free_bytes'] === false): ?>
+                        not available
+                    <?php else: ?>
+                        <?= number_format(($infrastructure['disk']['total_bytes'] - $infrastructure['disk']['free_bytes']) / 1024 / 1024 / 1024, 2) ?> GB used
+                        of <?= number_format($infrastructure['disk']['total_bytes'] / 1024 / 1024 / 1024, 2) ?> GB
+                    <?php endif; ?>
+                </dd>
+            </dl>
+
+            <h3>Queue health</h3>
+            <dl>
+                <?php foreach ($infrastructure['queue']['counts'] as $status => $count): ?>
+                    <dt><?= htmlspecialchars($status) ?></dt><dd><?= (int) $count ?></dd>
+                <?php endforeach; ?>
+            </dl>
+            <table>
+                <thead><tr><th>#</th><th>Task</th><th>Updated</th><th>Error</th></tr></thead>
+                <tbody>
+                    <?php foreach ($infrastructure['queue']['recent_failed'] as $task): ?>
+                        <tr>
+                            <td><?= (int) $task['id'] ?></td>
+                            <td><?= htmlspecialchars($task['task_type']) ?></td>
+                            <td><?= htmlspecialchars((string) $task['updated_at']) ?></td>
+                            <td><?= htmlspecialchars((string) ($task['last_error'] ?? '-')) ?></td>
+                        </tr>
+                    <?php endforeach; ?>
+                    <?php if ($infrastructure['queue']['recent_failed'] === []): ?>
+                        <tr><td colspan="4">No failed tasks.</td></tr>
+                    <?php endif; ?>
+                </tbody>
+            </table>
+
+            <h3>Provider configuration</h3>
+            <ul>
+                <?php foreach ($infrastructure['providers'] as $name => $configured): ?>
+                    <li><?= htmlspecialchars(str_replace('_', ' ', $name)) ?>: <?= $configured ? 'yes' : 'no' ?></li>
+                <?php endforeach; ?>
+            </ul>
+        </section>
     </main>
 </body>
 </html>
