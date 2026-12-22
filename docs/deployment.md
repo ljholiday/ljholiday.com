@@ -28,6 +28,7 @@ external-activity control off:
 | `IMAP_*` | blank | the real mailbox's IMAP credentials, once provisioned |
 | `AI_API_KEY` / `AI_MODEL` / `AI_*_PRICE_CENTS_PER_1K` | blank/0 | the real Anthropic credential and its actual per-1k pricing, once provisioned |
 | `SEARCH_API_KEY` / `SEARCH_COST_CENTS_PER_QUERY` | blank/0 | the real search provider credential and its actual per-query cost under the configured plan |
+| `PAGE_FETCHER_ALLOW_PRIVATE_HOSTS` | `false` | **never** set this in real configuration — it exists only for `tests/agent.php`/`tests/e2e.php`'s own loopback fixture and disables `PageContentFetcher`'s SSRF protection entirely; `preflight` fails outright if it is ever true |
 
 Values that are host-identity (database credentials, API keys, the public
 URL) belong in `.env` and are set once at deployment time, alongside the
@@ -56,7 +57,9 @@ php bin/console preflight
 applied, that commerce/communications/agent configuration is internally
 consistent (e.g. a non-zero AI budget requires `AI_API_KEY`/`AI_MODEL`/real
 positive pricing to actually be set; a non-test Stripe key requires
-`COMMERCE_LIVE_AUTHORIZED`), and exits non-zero on the first problem found.
+`COMMERCE_LIVE_AUTHORIZED`), that `PAGE_FETCHER_ALLOW_PRIVATE_HOSTS` (test-
+only; disables research page-retrieval's SSRF protection) is not set, and
+exits non-zero on the first problem found.
 Run it again after any `.env` change and after every deployment, before
 `queue:work` is ever allowed to run unattended.
 

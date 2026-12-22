@@ -398,14 +398,22 @@ installation. Full deployment procedure in `docs/deployment.md`.
   `COMMERCE_LIVE_AUTHORIZED` env flag is explicitly `true`, independent of
   `APP_ENV`. Live provisioning requires a separate, explicit authorization,
   never an implication of "this is production."
-- **Isolated acceptance-test database.** `tests/e2e.php` now overrides
-  `DB_DATABASE` to a dedicated `test_ljholiday` schema before
-  `bootstrap/app.php` ever connects, so its broad task-reschedule `UPDATE`
-  and pending-reasoning-task cleanup are safe by construction — isolation
-  is a property of which database the connection points at, not of how
-  narrowly a query's `WHERE` clause happens to be written. Requires a
-  one-time `CREATE DATABASE`/`GRANT`/`migrate:up` setup step, documented in
-  the test file itself and in `docs/deployment.md`.
+- **Every test isolates its own records, preserves everything else, and
+  refuses to run in production.** `ljholiday` is the one local
+  development/testing database — there is no separate test database.
+  Every `composer test:*` suite, `test:e2e` included, scopes its own
+  mutations to rows it tagged itself, captures and restores any
+  `operational_settings` value it changes, and now also calls
+  `refuseInProduction()` (`tests/support.php`) immediately after loading
+  `bootstrap/app.php`, exiting before any query runs if `APP_ENV` is
+  `production` — regardless of which database that would point at.
+  `tests/e2e.php`'s own task-rescheduling (`$tick()`) is itself scoped:
+  `email.outbound` acceleration only touches messages addressed to the
+  test's own contact; `agent.reason` is the one global, self-perpetuating
+  reasoning clock every objective already shares by design, not
+  another objective's data. Order lookups (`tests/e2e.php`,
+  `tests/commerce.php`) are scoped by `product_id`, never "the most
+  recently created order system-wide."
 - **Research expenditure inside the operating budget; the remaining
   inference-reservation uncertainty closed.** `CommercialResearchService::research()`
   itself (not its callers) now reserves `research.cost_cents_per_query`
@@ -434,13 +442,23 @@ installation. Full deployment procedure in `docs/deployment.md`.
 - `bin/console verify:suspended` — checks all seven discretionary/external-
   activity conditions independently and fails if even one is not off,
   rather than assuming a fresh install is safe.
+- **`PageContentFetcher` is SSRF-safe before research is ever enabled.** A
+  search result's url is attacker-influenceable content, never a trusted
+  internal value: the resolved address itself must be public (no
+  loopback/private/link-local/reserved range, IPv4 or IPv6), the
+  connection is pinned to that exact, already-checked address
+  (`CURLOPT_RESOLVE`) so a later DNS change can never redirect it
+  somewhere unchecked, and a redirect is followed manually, re-validating
+  every hop the same way rather than letting curl follow one unchecked.
+  `allow_private_hosts` (`PAGE_FETCHER_ALLOW_PRIVATE_HOSTS`) exists only
+  for `tests/agent.php`/`tests/e2e.php`'s own loopback fixture; `preflight`
+  fails outright if it is ever set in real configuration.
 
 Tested by the expanded `composer test:agent` (evidence-gated opportunity
 approval, opportunity/evidence/invitation-gated prospect discovery, the
 research-budget reservation, the `research_enabled`/`publication_enabled`
 gates, and `StripeGateway`'s live/test-mode enforcement) and by
-`composer test:e2e` once its one-time isolated-database setup has been
-performed (see `tests/e2e.php`'s own docblock and `docs/deployment.md`).
+`composer test:e2e`, both against the real `ljholiday` database.
 
 ## Operating authority
 

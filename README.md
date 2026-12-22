@@ -19,11 +19,14 @@ composer test:commerce
 composer test:communications
 composer test:agent
 composer test:shelfpress
+composer test:e2e
 ```
 
-`composer test:e2e` needs its own, separate `test_ljholiday` database (never
-the real `ljholiday` one) — see the one-time setup documented at the top of
-`tests/e2e.php`.
+Every `composer test:*` suite, including `test:e2e`, runs against the real
+`ljholiday` database — the single local development/testing database — and
+refuses to run at all if `APP_ENV=production` (`tests/support.php`). Each
+suite isolates its own test-tagged records, preserves everything else, and
+restores any `operational_settings` value it changed.
 
 The web document root must be `public/`. Application routes live in `routes/web.php`.
 
@@ -289,10 +292,19 @@ installation. Full procedure in `docs/deployment.md`.
   publication (`publication_enabled`), and commerce
   (`CHECKOUT_ENABLED`/`COMMERCE_LIVE_AUTHORIZED`). See `docs/deployment.md`
   Section 7 for the full table.
-- `composer test:e2e` runs against a dedicated, isolated `test_ljholiday`
-  database (overridden before `bootstrap/app.php` connects), never the
-  real `ljholiday` database — see `tests/e2e.php`'s docblock for the
-  one-time setup this requires.
+- Every test, `test:e2e` included, runs against the real `ljholiday`
+  database (the single local development/testing database) and refuses to
+  run at all if `APP_ENV=production` (`tests/support.php`'s
+  `refuseInProduction()`), isolating its own test-tagged records,
+  preserving everything else, and restoring any `operational_settings`
+  value it changed — the same discipline every other test in this project
+  already uses.
+- `PageContentFetcher` (research page retrieval) rejects any address that
+  resolves to a loopback, private, link-local or otherwise reserved range
+  (SSRF protection: a search result's url is attacker-influenceable, never
+  trusted) and pins the connection to the exact address it checked, so a
+  later DNS change cannot redirect the request. `preflight` fails outright
+  if `PAGE_FETCHER_ALLOW_PRIVATE_HOSTS` is ever set outside a test process.
 
 ## Adding a page
 
