@@ -126,6 +126,40 @@ final class AgentProposalRepository
     }
 
     /**
+     * Marks a proposal whose provider call produced no response at all: billing is genuinely
+     * unknown, so cost_cents is deliberately left untouched at reserve()'s worst-case estimate
+     * rather than settled to any value -- it must keep counting against both budget ceilings
+     * exactly as reserved until resolveUncertain() reconciles it against the provider's own
+     * billing record.
+     */
+    public function markUncertain(int $id, string $reason): void
+    {
+        $this->db->prepare("UPDATE agent_proposals SET status = 'uncertain', rejection_reason = ? WHERE id = ?")
+            ->execute([$reason, $id]);
+    }
+
+    /** The owner's reconciliation of an uncertain proposal against the provider's own billing record: its real cost is now known, and the call itself produced nothing usable, so it settles as failed. */
+    public function resolveUncertain(int $id, float $costCents): void
+    {
+        $proposal = $this->find($id);
+        if ($proposal === null || $proposal['status'] !== 'uncertain') {
+            throw new DomainException("Proposal #{$id} is not awaiting reconciliation.");
+        }
+
+        $this->db->prepare(
+            "UPDATE agent_proposals SET status = 'failed', cost_cents = ?,
+                rejection_reason = CONCAT(COALESCE(rejection_reason, ''), ' (reconciled)'),
+                decided_at = NOW() WHERE id = ?",
+        )->execute([$costCents, $id]);
+    }
+
+    /** @return list<array<string, mixed>> */
+    public function uncertain(): array
+    {
+        return $this->db->query("SELECT * FROM agent_proposals WHERE status = 'uncertain' ORDER BY id")->fetchAll();
+    }
+
+    /**
      * Sum of today's settled proposal cost, in cents: whatever was actually charged, whether
      * the proposed action was executed, rejected or failed -- a rejected action does not refund
      * the inference call that produced it.

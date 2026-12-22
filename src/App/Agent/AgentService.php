@@ -50,8 +50,7 @@ final class AgentService
             throw new DomainException("No AI provider configured for task type: {$taskType}");
         }
 
-        $promptCharLength = strlen($prompt) + strlen(json_encode($context, JSON_THROW_ON_ERROR));
-        $estimatedMaxCostCents = $provider->estimateMaxCostCents($promptCharLength);
+        $estimatedMaxCostCents = $provider->estimateMaxCostCents($prompt, $context);
 
         $dailyBudgetCents = (float) $this->settings->get('ai_daily_budget_cents', '0');
         $totalCapitalCents = (float) $this->settings->get('total_operating_capital_cents', '0');
@@ -69,6 +68,22 @@ final class AgentService
 
         try {
             $proposal = $provider->propose($taskType, $prompt, $context);
+        } catch (AiProviderUncertainException $error) {
+            // No response reached us at all: billing is genuinely unknown, not zero. Leave
+            // cost_cents exactly as reserve() set it (the worst-case estimate) rather than
+            // settling to any guessed value; it stays reserved until the owner reconciles it.
+            $this->proposals->markUncertain($proposalId, 'Provider call was uncertain: ' . $error->getMessage());
+            $this->activity->record(
+                category: 'agent',
+                summary: "Proposal #{$proposalId} needs reconciliation: its provider call produced no response.",
+                subjectType: 'agent_proposal',
+                subjectId: (string) $proposalId,
+                level: 'warning',
+                detail: ['error' => $error->getMessage()],
+                requiresOwnerAttention: true,
+            );
+
+            throw $error;
         } catch (AiProviderException $error) {
             $this->proposals->settleFailedCall($proposalId, $error->incurredCostCents);
             $this->proposals->markFailed($proposalId, 'Provider call failed: ' . $error->getMessage());

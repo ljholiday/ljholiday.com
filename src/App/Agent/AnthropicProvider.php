@@ -15,8 +15,23 @@ final class AnthropicProvider implements AiProvider
 {
     private const API_VERSION = '2023-06-01';
 
-    /** Conservative chars-per-token ratio for English text: overestimates tokens, so a worst-case reservation never falls short of the real charge. */
-    private const CHARS_PER_TOKEN_ESTIMATE = 3;
+    /**
+     * Deliberately conservative chars-per-token ratio. English prose averages closer to 4
+     * chars/token, but this provider's own request content is heavily JSON (punctuation-dense
+     * context payloads), which tokenizes far less efficiently than prose -- often closer to
+     * 1-2 chars/token for structural characters. 3 is not a safe upper bound for that content;
+     * 2 is chosen so the token estimate this produces is still higher, not lower, than what a
+     * real punctuation-heavy prompt will actually cost.
+     */
+    private const CHARS_PER_TOKEN_ESTIMATE = 2;
+
+    /**
+     * Fixed allowance for everything the token estimate does not otherwise see: the request
+     * envelope's own field names and structure (model, max_tokens, messages, role, content),
+     * and JSON-escaping overhead in the serialized context. Not a guess at a percentage of the
+     * prompt -- a flat floor so a short prompt's estimate is never implausibly tiny either.
+     */
+    private const REQUEST_OVERHEAD_CHARS = 400;
 
     /** @param array{ai_api_key: string, ai_api_base: string, ai_model: string, ai_max_tokens: int, ai_input_price_cents_per_1k: float, ai_output_price_cents_per_1k: float} $config */
     public function __construct(private readonly array $config)
@@ -28,12 +43,21 @@ final class AnthropicProvider implements AiProvider
         return 'anthropic';
     }
 
-    /** The worst-case cost a call with a prompt this long could possibly incur, for reserving budget before the call is made. */
-    public function estimateMaxCostCents(int $promptCharLength): float
+    /**
+     * The worst-case cost this exact call could possibly incur, for reserving budget before
+     * the call is made. Includes the system prompt's own length and a fixed request-overhead
+     * allowance, not just the caller's prompt and context -- those are not the whole request.
+     */
+    public function estimateMaxCostCents(string $prompt, array $context): float
     {
         $this->assertValidPricing();
 
-        $estimatedInputTokens = (int) ceil($promptCharLength / self::CHARS_PER_TOKEN_ESTIMATE);
+        $totalCharLength = strlen($this->systemPrompt())
+            + strlen($prompt)
+            + strlen(json_encode($context, JSON_THROW_ON_ERROR))
+            + self::REQUEST_OVERHEAD_CHARS;
+
+        $estimatedInputTokens = (int) ceil($totalCharLength / self::CHARS_PER_TOKEN_ESTIMATE);
         $maxOutputTokens = (int) $this->config['ai_max_tokens'];
 
         return $estimatedInputTokens / 1000 * $this->config['ai_input_price_cents_per_1k']
@@ -47,31 +71,10 @@ final class AnthropicProvider implements AiProvider
         }
         $this->assertValidPricing();
 
-        $system = 'You decide one action in response to a business task. Reply with nothing but '
-            . 'a single JSON object of the exact shape {"action_type": "...", "action_payload": {...}, '
-            . '"rationale": "..."}. action_type must be exactly one of: note, reply, outreach, '
-            . 'set_objective, propose_opportunity, evaluate_opportunity, create_product, '
-            . 'update_product_price, publish_product, retire_product. Payload shapes: '
-            . 'note {"summary": string}; '
-            . 'reply {"body": string} (the recipient is fixed by the task that authorized this call, '
-            . 'not by you -- do not include conversation_id); '
-            . 'outreach {"subject": string, "body": string} (the recipient is likewise fixed by the '
-            . 'task, not by you -- do not include to_email or identity); '
-            . 'set_objective {"objective_id": number|null, "description": string, '
-            . '"status": "active"|"completed"|"blocked", "priority": number}; '
-            . 'propose_opportunity {"objective_id": number|null, "description": string}; '
-            . 'evaluate_opportunity {"opportunity_id": number, "score": number (0-100), '
-            . '"rationale": string, "status": "approved"|"rejected"}; '
-            . 'create_product {"opportunity_id": number, "slug": string, "name": string, '
-            . '"product_type": "page"|"redirect"|"digital", "metadata": {...}}; '
-            . 'update_product_price {"slug": string, "amount_cents": number, "currency": string}; '
-            . 'publish_product {"slug": string}; retire_product {"slug": string}. '
-            . 'No other action types exist. No text outside the JSON object.';
-
         $body = json_encode([
             'model' => $this->config['ai_model'],
             'max_tokens' => $this->config['ai_max_tokens'],
-            'system' => $system,
+            'system' => $this->systemPrompt(),
             'messages' => [[
                 'role' => 'user',
                 'content' => $prompt . "\n\nContext:\n" . json_encode($context, JSON_THROW_ON_ERROR),
@@ -96,11 +99,19 @@ final class AnthropicProvider implements AiProvider
         $error = curl_error($curl);
         curl_close($curl);
 
-        if ($raw === false || $status !== 200) {
-            throw new RuntimeException("Anthropic request failed (HTTP {$status}): {$error}");
+        // No HTTP response reached us at all: whether Anthropic ever received and billed this
+        // request is genuinely unknown, not zero. This is the one failure mode that must never
+        // be settled to a guessed cost.
+        if ($raw === false) {
+            throw new AiProviderUncertainException("Anthropic request produced no response: {$error}");
+        }
+        if ($status !== 200) {
+            // A real response came back, just not a successful one; Anthropic does not charge
+            // for a rejected request, so the cost here is definitely zero, not uncertain.
+            throw new RuntimeException("Anthropic request failed (HTTP {$status}).");
         }
 
-        $response = json_decode((string) $raw, true, flags: JSON_THROW_ON_ERROR);
+        $response = json_decode($raw, true, flags: JSON_THROW_ON_ERROR);
 
         // Usage, hence real cost, is known as soon as Anthropic answers -- computed before the
         // proposal shape is even checked, so a malformed reply's genuine charge is never lost.
@@ -136,6 +147,43 @@ final class AnthropicProvider implements AiProvider
             'completion_tokens' => $outputTokens,
             'cost_cents' => $costCents,
         ];
+    }
+
+    /** Shared between propose() and estimateMaxCostCents() so the estimate always reflects the real request this provider actually sends. */
+    private function systemPrompt(): string
+    {
+        return 'You decide one action in response to a business task. Reply with nothing but '
+            . 'a single JSON object of the exact shape {"action_type": "...", "action_payload": {...}, '
+            . '"rationale": "..."}. action_type must be exactly one of: note, reply, outreach, '
+            . 'set_objective, propose_opportunity, evaluate_opportunity, research_market, '
+            . 'discover_prospect, qualify_prospect, create_product, update_product_price, '
+            . 'publish_product, retire_product. Payload shapes: '
+            . 'note {"summary": string}; '
+            . 'reply {"body": string} (the recipient is fixed by the task that authorized this call, '
+            . 'not by you -- do not include conversation_id); '
+            . 'outreach {"subject": string, "body": string} (the recipient is likewise fixed by the '
+            . 'task, not by you -- do not include prospect_id, to_email or identity); '
+            . 'set_objective {"objective_id": number|null, "description": string, '
+            . '"status": "active"|"completed"|"blocked", "priority": number}; '
+            . 'propose_opportunity {"objective_id": number|null, "description": string}; '
+            . 'evaluate_opportunity {"opportunity_id": number, "score": number (0-100), '
+            . '"rationale": string, "status": "approved"|"rejected"}; '
+            . 'research_market {"query": string, "objective_id": number|null} -- runs a real web '
+            . 'search and persists its results as evidence; use this before proposing or '
+            . 'evaluating an opportunity that depends on real-world demand; '
+            . 'discover_prospect {"research_evidence_id": number, "email": string, '
+            . '"channel": string, "rationale": string} -- the research_evidence_id must name '
+            . 'evidence already on file establishing why contacting this address is appropriate; '
+            . 'qualify_prospect {"prospect_id": number, "rationale": string}; '
+            . 'create_product {"opportunity_id": number, "slug": string, "name": string, '
+            . '"product_type": "page"|"redirect"|"digital", "metadata": {...}, '
+            . '"content": string (required for a digital product: the deliverable\'s actual '
+            . 'text, 200-20000 characters -- you are generating the real thing a buyer '
+            . 'receives, not a placeholder)}; '
+            . 'update_product_price {"slug": string, "amount_cents": number, "currency": string} '
+            . '-- for a digital product this also provisions its real Stripe price; '
+            . 'publish_product {"slug": string}; retire_product {"slug": string}. '
+            . 'No other action types exist. No text outside the JSON object.';
     }
 
     /** Fails closed: a provider that cannot compute a real cost must never be used for paid inference. */

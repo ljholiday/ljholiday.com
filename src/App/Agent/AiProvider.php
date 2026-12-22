@@ -20,9 +20,14 @@ interface AiProvider
     public function name(): string;
 
     /**
-     * The highest cost a call with a prompt this long could possibly incur, used to reserve
-     * budget before the call is made. Must throw rather than return a value computed from
-     * missing or non-positive pricing: an unpriced provider fails closed, never free.
+     * The highest cost a call with this exact prompt and context could possibly incur, used to
+     * reserve budget before the call is made. Takes the real prompt and context, not just a
+     * length, because the estimate must account for the provider's own system prompt and
+     * request overhead, not only what the caller supplies. Must throw rather than return a
+     * value computed from missing or non-positive pricing: an unpriced provider fails closed,
+     * never free.
+     *
+     * @param array<string, mixed> $context
      */
-    public function estimateMaxCostCents(int $promptCharLength): float;
+    public function estimateMaxCostCents(string $prompt, array $context): float;
 }
