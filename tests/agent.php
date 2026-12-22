@@ -22,21 +22,32 @@ $fixtureDir = sys_get_temp_dir() . '/ljholiday-agent-test-' . bin2hex(random_byt
 mkdir($fixtureDir);
 $spoolDir = sys_get_temp_dir() . '/ljholiday-agent-mail-' . bin2hex(random_bytes(8));
 mkdir($spoolDir);
+$searchFixtureDir = sys_get_temp_dir() . '/ljholiday-agent-search-' . bin2hex(random_bytes(8));
+mkdir($searchFixtureDir);
+$stripeFixtureDir = sys_get_temp_dir() . '/ljholiday-agent-stripe-' . bin2hex(random_bytes(8));
+mkdir($stripeFixtureDir);
 
-$port = null;
-for ($attempt = 0; $attempt < 20 && $port === null; $attempt++) {
-    $socket = @stream_socket_server('tcp://127.0.0.1:0', $errno, $errstr);
-    if ($socket !== false) {
-        $name = stream_socket_get_name($socket, false);
-        $port = (int) substr($name, strrpos($name, ':') + 1);
-        fclose($socket);
+$findPort = static function (): int {
+    for ($attempt = 0; $attempt < 20; $attempt++) {
+        $socket = @stream_socket_server('tcp://127.0.0.1:0', $errno, $errstr);
+        if ($socket !== false) {
+            $name = stream_socket_get_name($socket, false);
+            fclose($socket);
+
+            return (int) substr($name, strrpos($name, ':') + 1);
+        }
     }
-}
-if ($port === null) {
-    fwrite(STDERR, "Could not find a free loopback port for the Anthropic fixture.\n");
+    fwrite(STDERR, "Could not find a free loopback port.\n");
     exit(1);
-}
+};
+$waitForPort = static function (int $port): void {
+    $deadline = microtime(true) + 5;
+    while (microtime(true) < $deadline && !@fsockopen('127.0.0.1', $port)) {
+        usleep(50_000);
+    }
+};
 
+$port = $findPort();
 $fixtureProcess = proc_open(
     ['php', '-S', "127.0.0.1:{$port}", '-t', __DIR__ . '/fixtures', __DIR__ . '/fixtures/anthropic-server.php'],
     [1 => ['file', '/dev/null', 'w'], 2 => ['file', '/dev/null', 'w']],
@@ -48,11 +59,35 @@ if (!is_resource($fixtureProcess)) {
     fwrite(STDERR, "Could not start the Anthropic fixture server.\n");
     exit(1);
 }
+$waitForPort($port);
 
-$deadline = microtime(true) + 5;
-while (microtime(true) < $deadline && !@fsockopen('127.0.0.1', $port)) {
-    usleep(50_000);
+$searchPort = $findPort();
+$searchFixtureProcess = proc_open(
+    ['php', '-S', "127.0.0.1:{$searchPort}", '-t', __DIR__ . '/fixtures', __DIR__ . '/fixtures/search-server.php'],
+    [1 => ['file', '/dev/null', 'w'], 2 => ['file', '/dev/null', 'w']],
+    $searchPipes,
+    null,
+    ['LJHOLIDAY_FIXTURE_DIR' => $searchFixtureDir],
+);
+if (!is_resource($searchFixtureProcess)) {
+    fwrite(STDERR, "Could not start the search fixture server.\n");
+    exit(1);
 }
+$waitForPort($searchPort);
+
+$stripePort = $findPort();
+$stripeFixtureProcess = proc_open(
+    ['php', '-S', "127.0.0.1:{$stripePort}", '-t', __DIR__ . '/fixtures', __DIR__ . '/fixtures/stripe-server.php'],
+    [1 => ['file', '/dev/null', 'w'], 2 => ['file', '/dev/null', 'w']],
+    $stripePipes,
+    null,
+    ['LJHOLIDAY_FIXTURE_DIR' => $stripeFixtureDir],
+);
+if (!is_resource($stripeFixtureProcess)) {
+    fwrite(STDERR, "Could not start the Stripe fixture server.\n");
+    exit(1);
+}
+$waitForPort($stripePort);
 
 $_ENV['AI_API_KEY'] = 'sk-ant-fixture';
 $_ENV['AI_API_BASE'] = "http://127.0.0.1:{$port}";
@@ -63,14 +98,26 @@ $_ENV['AI_OUTPUT_PRICE_CENTS_PER_1K'] = '2';
 // exercised separately below via a local spool fixture, so delivery is real but never leaves the box.
 $_ENV['OUTBOUND_MAIL_ENABLED'] = 'true';
 $_ENV['MAIL_SPOOL'] = $spoolDir;
+$_ENV['SEARCH_API_KEY'] = 'brave-fixture-token';
+$_ENV['SEARCH_API_BASE'] = "http://127.0.0.1:{$searchPort}";
+$_ENV['CHECKOUT_ENABLED'] = 'true';
+$_ENV['STRIPE_SECRET_KEY'] = 'sk_test_fixture';
+$_ENV['STRIPE_WEBHOOK_SECRET'] = 'whsec_fixture';
+$_ENV['STRIPE_MOCK_URL'] = "http://127.0.0.1:{$stripePort}";
 
+use LjHoliday\App\Agent\AgentActionExecutor;
 use LjHoliday\App\Agent\AgentProposalRepository;
 use LjHoliday\App\Agent\AgentService;
+use LjHoliday\App\Agent\AiProviderUncertainException;
 use LjHoliday\App\Agent\AnthropicProvider;
 use LjHoliday\App\Agent\ObjectiveRepository;
 use LjHoliday\App\Agent\OpportunityRepository;
+use LjHoliday\App\Agent\ProspectRepository;
+use LjHoliday\App\Agent\ResearchEvidenceRepository;
 use LjHoliday\App\Business\ActivityLog;
+use LjHoliday\App\Business\LedgerRepository;
 use LjHoliday\App\Business\OperationalSettings;
+use LjHoliday\App\Business\ProductRepository;
 use LjHoliday\App\Communications\ContactRepository;
 use LjHoliday\App\Communications\ConversationRepository;
 use LjHoliday\App\Communications\MessageRepository;
@@ -113,14 +160,34 @@ $originalSuspended = $settings->isSuspended();
 $originalDailyBudget = $settings->get('ai_daily_budget_cents', '0');
 $originalTotalCapital = $settings->get('total_operating_capital_cents', '0');
 
-$cleanupData = static function () use ($pdo, $taskType, $respondentEmail, $otherEmail, $leadEmail): void {
+$productSlug = 'test-phase4-ebook';
+$downloadFile = dirname(__DIR__) . '/storage/products/' . $productSlug . '.txt';
+
+$cleanupData = static function () use ($pdo, $taskType, $respondentEmail, $otherEmail, $leadEmail, $productSlug, $downloadFile): void {
     $pdo->prepare('DELETE FROM agent_proposals WHERE task_type = ?')->execute([$taskType]);
     $pdo->prepare('DELETE FROM suppressions WHERE email = ?')->execute([$leadEmail]);
     $pdo->prepare("DELETE FROM activity_log WHERE category = 'agent' AND summary IN (?, ?, ?)")->execute([
         'Nothing needs a response yet.', 'Should never run.', 'Scheduled step.',
     ]);
+    // prospects reference research_evidence, which can reference objectives -- both must be
+    // gone before objectives (and the opportunities/product cleanup below) runs.
+    $pdo->prepare("DELETE FROM prospects WHERE email LIKE '%test-phase4%'")->execute();
+    $pdo->prepare("DELETE FROM research_evidence WHERE query LIKE 'test-phase4%'")->execute();
+
     $pdo->prepare("DELETE FROM opportunities WHERE description LIKE 'test-phase4-objective%' OR objective_id IN (SELECT id FROM objectives WHERE description LIKE 'test-phase4-objective%')")->execute();
     $pdo->prepare("DELETE FROM objectives WHERE description LIKE 'test-phase4-objective%'")->execute();
+
+    $productId = $pdo->prepare('SELECT id FROM products WHERE slug = ?');
+    $productId->execute([$productSlug]);
+    $id = $productId->fetchColumn();
+    if ($id !== false) {
+        $pdo->prepare('DELETE FROM opportunities WHERE product_id = ?')->execute([$id]);
+        $pdo->prepare('DELETE FROM ledger_entries WHERE product_id = ?')->execute([$id]);
+        $pdo->prepare('DELETE FROM products WHERE id = ?')->execute([$id]);
+    }
+    if (is_file($downloadFile)) {
+        unlink($downloadFile);
+    }
 
     // Calling the handler directly (not through a claimed Dispatcher run) enqueues its next run
     // each time without ever consuming a prior one; collapse back to the single pending row the
@@ -141,7 +208,8 @@ $cleanupData = static function () use ($pdo, $taskType, $respondentEmail, $other
     }
 };
 $cleanup = static function () use (
-    $cleanupData, $fixtureDir, $spoolDir, $fixtureProcess, $settings,
+    $cleanupData, $fixtureDir, $spoolDir, $searchFixtureDir, $stripeFixtureDir,
+    $fixtureProcess, $searchFixtureProcess, $stripeFixtureProcess, $settings,
     $originalSuspended, $originalDailyBudget, $originalTotalCapital,
 ): void {
     $cleanupData();
@@ -155,14 +223,16 @@ $cleanup = static function () use (
     $settings->set('ai_daily_budget_cents', (string) $originalDailyBudget);
     $settings->set('total_operating_capital_cents', (string) $originalTotalCapital);
 
-    if (is_resource($fixtureProcess)) {
-        proc_terminate($fixtureProcess);
-        proc_close($fixtureProcess);
+    foreach ([$fixtureProcess, $searchFixtureProcess, $stripeFixtureProcess] as $process) {
+        if (is_resource($process)) {
+            proc_terminate($process);
+            proc_close($process);
+        }
     }
-    array_map('unlink', glob($fixtureDir . '/*') ?: []);
-    @rmdir($fixtureDir);
-    array_map('unlink', glob($spoolDir . '/*') ?: []);
-    @rmdir($spoolDir);
+    foreach ([$fixtureDir, $spoolDir, $searchFixtureDir, $stripeFixtureDir] as $dir) {
+        array_map('unlink', glob($dir . '/*') ?: []);
+        @rmdir($dir);
+    }
 };
 
 $cleanupData();
@@ -232,7 +302,7 @@ try {
     ]);
     $failedClosed = false;
     try {
-        $unpriced->estimateMaxCostCents(100);
+        $unpriced->estimateMaxCostCents('Draft a reply.', []);
     } catch (RuntimeException) {
         $failedClosed = true;
     }
@@ -283,18 +353,36 @@ try {
     $check($result['status'] === 'rejected', 'a reply with no authorized conversation_id in context is rejected even if the model supplies one');
 
     // --- 9. Outreach is bound to its authorized recipient too, and is discretionary not fulfillment ---
+    $evidence = $app->container()->get(ResearchEvidenceRepository::class);
+    $prospects = $app->container()->get(ProspectRepository::class);
+    $evidenceId = $evidence->record(null, 'test-phase4 lead source', 'manual-test', 'https://example.test/lead', 'A lead', 'Looks interested.');
+    $leadProspectId = $prospects->discover($leadEmail, 'email', $evidenceId, 'Found via test evidence.');
+    $prospects->qualify($leadProspectId, 'Qualified for the test.');
+
     $respond($anthropicResponse([
         'action_type' => 'outreach',
-        'action_payload' => ['subject' => 'A product you might like', 'body' => 'Thought you would want to know.'],
+        // The model tries to name its own recipient; it must be ignored in favor of context.
+        'action_payload' => ['to_email' => $otherEmail, 'subject' => 'A product you might like', 'body' => 'Thought you would want to know.'],
         'rationale' => 'Prospecting a lead.',
     ]));
-    $result = $agent->act($taskType, 'Reach out to this lead.', ['identity' => 'sales', 'to_email' => $leadEmail]);
+    $result = $agent->act($taskType, 'Reach out to this lead.', ['identity' => 'sales', 'prospect_id' => $leadProspectId]);
     $check($result['status'] === 'executed', 'an outreach action is executed');
     $leadContact = $contacts->findOrCreate($leadEmail);
     $outreachMessage = $pdo->prepare("SELECT m.* FROM messages m JOIN conversations c ON c.id = m.conversation_id WHERE c.contact_id = ? AND m.direction = 'outbound'");
     $outreachMessage->execute([$leadContact['id']]);
     $outreachRow = $outreachMessage->fetch();
     $check($outreachRow !== false && $outreachRow['category'] === 'discretionary', 'agent-initiated outreach is discretionary correspondence, so suspension can hold it');
+    $check($prospects->find($leadProspectId)['status'] === 'contacted', 'a successful outreach marks the prospect contacted');
+
+    // --- 9b. Finding: acquisition history is coordinated across products -- a contacted prospect can never be targeted again ---
+    $respond($anthropicResponse(['action_type' => 'outreach', 'action_payload' => ['subject' => 'Again', 'body' => 'Second attempt.'], 'rationale' => 'n/a']));
+    $result = $agent->act($taskType, 'Reach out to this lead again.', ['identity' => 'sales', 'prospect_id' => $leadProspectId]);
+    $check($result['status'] === 'rejected', 'a prospect already contacted can never be contacted again, from any task');
+
+    // --- 9c. Re-discovering an email already on file never regresses its status (cross-product dedup) ---
+    $rediscoveredId = $prospects->discover($leadEmail, 'email', $evidenceId, 'A different product rediscovers the same address.');
+    $check($rediscoveredId === $leadProspectId, 'rediscovering an email already on file resolves to the same prospect, never a duplicate');
+    $check($prospects->find($leadProspectId)['status'] === 'contacted', 'rediscovery never regresses a prospect already contacted');
 
     // --- 10. Suspension held before claim already stops a discretionary send; revalidate at send time as a backstop ---
     $messages = $app->container()->get(MessageRepository::class);
@@ -339,7 +427,7 @@ try {
 
     // --- 14. Finding: two concurrent calls can never together overspend the reservation ceiling ---
     $provider = $app->container()->get(AnthropicProvider::class);
-    $estimate = $provider->estimateMaxCostCents(strlen('Draft a reply.') + strlen('[]'));
+    $estimate = $provider->estimateMaxCostCents('Draft a reply.', []);
     // Headroom is on top of whatever today's budget has already committed from the steps above.
     $settings->set('ai_daily_budget_cents', (string) ($proposals->costTodayCents() + $estimate * 1.5));
     // Give the total-capital ceiling ample headroom so only the daily budget above is binding here.
@@ -403,6 +491,7 @@ try {
 
     // --- 17. Finding: scheduled reasoning through the task dispatcher, not just manual CLI ---
     $objectives = $app->container()->get(ObjectiveRepository::class);
+    $products = $app->container()->get(ProductRepository::class);
     $opportunities = $app->container()->get(OpportunityRepository::class);
     $queue = $app->container()->get(TaskQueue::class);
     $reasoner = $app->container()->get(AgentReasoningHandler::class);
@@ -429,6 +518,136 @@ try {
     $reasoner->handle([]); // immediately again: the cooldown should skip this objective
     $countAfter = count($proposals->recent(50));
     $check($countAfter === $countBefore, 'an objective reasoned about within the cooldown window is skipped on the next scheduled run');
+
+    // --- 18. Commercial research: a real search is run and persisted as evidence, grounding opportunity discovery ---
+    $researchObjectiveId = $objectives->create('test-phase4-objective: research-backed line', 1);
+    file_put_contents($searchFixtureDir . '/search-results.json', json_encode([
+        ['title' => 'Demand signal one', 'url' => 'https://example.test/one', 'description' => 'People are asking for this.'],
+        ['title' => 'Demand signal two', 'url' => 'https://example.test/two', 'description' => 'A second signal.'],
+    ], JSON_THROW_ON_ERROR));
+    $respond($anthropicResponse([
+        'action_type' => 'research_market',
+        'action_payload' => ['query' => 'test-phase4 demand for a short ebook', 'objective_id' => $researchObjectiveId],
+        'rationale' => 'Grounding the opportunity in real demand before proposing it.',
+    ]));
+    $result = $agent->act($taskType, 'Research this objective.', []);
+    $check($result['status'] === 'executed', 'a research_market action is executed');
+    $researchRows = $evidence->recentForObjective($researchObjectiveId);
+    $check(count($researchRows) === 2, 'research_market persists every result it found as evidence');
+    $check($researchRows[0]['provider'] === 'brave', 'evidence is attributed to the search provider that found it');
+
+    // --- 19. A prospect must be grounded in evidence already on file, never invented ---
+    $respond($anthropicResponse([
+        'action_type' => 'discover_prospect',
+        'action_payload' => ['research_evidence_id' => 999999999, 'email' => 'nobody@test-phase4.example', 'channel' => 'email', 'rationale' => 'n/a'],
+        'rationale' => 'n/a',
+    ]));
+    $result = $agent->act($taskType, 'Discover a prospect.', []);
+    $check($result['status'] === 'rejected', 'discovering a prospect against evidence that does not exist is rejected');
+
+    $respond($anthropicResponse([
+        'action_type' => 'discover_prospect',
+        'action_payload' => ['research_evidence_id' => $researchRows[0]['id'], 'email' => 'discovered@test-phase4.example', 'channel' => 'email', 'rationale' => 'Asked about this directly in the evidence.'],
+        'rationale' => 'n/a',
+    ]));
+    $result = $agent->act($taskType, 'Discover a prospect.', []);
+    $check($result['status'] === 'executed', 'discover_prospect grounded in real evidence is executed');
+    $discoveredProspect = $prospects->findByEmail('discovered@test-phase4.example');
+    $check($discoveredProspect !== null && $discoveredProspect['status'] === 'discovered', 'a newly discovered prospect starts in discovered status, not pre-qualified');
+
+    // --- 20. A prospect cannot be qualified until it has actually been discovered first ---
+    $respond($anthropicResponse(['action_type' => 'qualify_prospect', 'action_payload' => ['prospect_id' => 999999999, 'rationale' => 'n/a'], 'rationale' => 'n/a']));
+    $result = $agent->act($taskType, 'Qualify a prospect.', []);
+    $check($result['status'] === 'rejected', 'qualifying a prospect that does not exist is rejected');
+
+    $respond($anthropicResponse(['action_type' => 'qualify_prospect', 'action_payload' => ['prospect_id' => (int) $discoveredProspect['id'], 'rationale' => 'Clear buying signal in the evidence.'], 'rationale' => 'n/a']));
+    $result = $agent->act($taskType, 'Qualify a prospect.', []);
+    $check($result['status'] === 'executed', 'qualify_prospect on a discovered prospect is executed');
+    $check($prospects->find((int) $discoveredProspect['id'])['status'] === 'qualified', 'the prospect is now qualified for outreach');
+
+    // --- 21. Product development: create_product generates and stores the real deliverable, not a placeholder path ---
+    $tooShort = str_repeat('x', 10);
+    $respond($anthropicResponse([
+        'action_type' => 'create_product',
+        'action_payload' => ['opportunity_id' => $createdOpportunity[0]['id'], 'slug' => $productSlug, 'name' => 'Test Phase 4 Ebook', 'product_type' => 'digital', 'content' => $tooShort],
+        'rationale' => 'n/a',
+    ]));
+    $result = $agent->act($taskType, 'Create the product.', []);
+    $check($result['status'] === 'rejected', 'a deliverable shorter than the minimum length is rejected');
+    $check(!is_file($downloadFile), 'a rejected deliverable is never written to storage');
+
+    $realContent = str_repeat('This is a real generated ebook about a focused topic. ', 10);
+    $respond($anthropicResponse([
+        'action_type' => 'create_product',
+        'action_payload' => ['opportunity_id' => $createdOpportunity[0]['id'], 'slug' => $productSlug, 'name' => 'Test Phase 4 Ebook', 'product_type' => 'digital', 'content' => $realContent],
+        'rationale' => 'n/a',
+    ]));
+    $result = $agent->act($taskType, 'Create the product.', []);
+    $check($result['status'] === 'executed', 'create_product with a valid deliverable is executed');
+    $check(is_file($downloadFile) && file_get_contents($downloadFile) === $realContent, 'the generated deliverable is actually written to storage/products, with its real content');
+    $createdProduct = $products->find($productSlug);
+    $check($createdProduct['metadata']['download_path'] === $productSlug . '.txt', 'the download_path is derived from the slug by the executor, never taken from the model');
+    $check(!isset($createdProduct['metadata']['amount_cents']), 'a newly created digital product has no price yet -- pricing is a separate, later step');
+
+    // --- 22. Product development: update_product_price provisions a real Stripe price, with deterministic duplicate prevention ---
+    $respond($anthropicResponse([
+        'action_type' => 'update_product_price',
+        'action_payload' => ['slug' => $productSlug, 'amount_cents' => 1900, 'currency' => 'usd'],
+        'rationale' => 'n/a',
+    ]));
+    $result = $agent->act($taskType, 'Price the product.', []);
+    $check($result['status'] === 'executed', 'update_product_price is executed');
+    $pricedProduct = $products->find($productSlug);
+    $firstPriceId = $pricedProduct['metadata']['stripe_price_id'] ?? null;
+    $check(is_string($firstPriceId) && $firstPriceId !== '', 'pricing a digital product provisions a real Stripe price id');
+    $check(($pricedProduct['metadata']['stripe_product_id'] ?? '') !== '', 'pricing a digital product provisions a real Stripe product id');
+
+    // Re-pricing at the exact same amount/currency must reuse the existing price, not create another.
+    $respond($anthropicResponse(['action_type' => 'update_product_price', 'action_payload' => ['slug' => $productSlug, 'amount_cents' => 1900, 'currency' => 'usd'], 'rationale' => 'n/a']));
+    $agent->act($taskType, 'Price the product again, unchanged.', []);
+    $check($products->find($productSlug)['metadata']['stripe_price_id'] === $firstPriceId, 'repricing at an unchanged amount reuses the same Stripe price -- deterministic duplicate prevention');
+
+    // Changing the amount must supersede the old price (deactivated) with a new one, not stack an unbounded number of them.
+    $respond($anthropicResponse(['action_type' => 'update_product_price', 'action_payload' => ['slug' => $productSlug, 'amount_cents' => 2900, 'currency' => 'usd'], 'rationale' => 'n/a']));
+    $agent->act($taskType, 'Reprice the product.', []);
+    $secondPriceId = $products->find($productSlug)['metadata']['stripe_price_id'];
+    $check($secondPriceId !== $firstPriceId, 'changing the price provisions a genuinely new Stripe price');
+    $oldPriceFile = glob($stripeFixtureDir . '/' . $firstPriceId . '.json')[0] ?? null;
+    $oldPriceData = $oldPriceFile !== null ? json_decode((string) file_get_contents($oldPriceFile), true, flags: JSON_THROW_ON_ERROR) : null;
+    $check($oldPriceData !== null && $oldPriceData['active'] === false, 'the superseded price is deactivated, not left dangling as a second active price');
+
+    // --- 23. Financial controls: a provider call that produces no HTTP response at all stays uncertain, not a guessed zero cost ---
+    $deadPort = $findPort(); // nothing is listening here
+    $deadProvider = new AnthropicProvider([
+        'ai_api_key' => 'sk-ant-fixture', 'ai_api_base' => "http://127.0.0.1:{$deadPort}",
+        'ai_model' => 'claude-test-fixture', 'ai_max_tokens' => 128,
+        'ai_input_price_cents_per_1k' => 1.0, 'ai_output_price_cents_per_1k' => 2.0,
+    ]);
+    $uncertainAgent = new AgentService(
+        ['default' => $deadProvider],
+        $proposals,
+        $app->container()->get(AgentActionExecutor::class),
+        $settings,
+        $activity,
+        $app->container()->get(LedgerRepository::class),
+    );
+    $threwUncertain = false;
+    try {
+        $uncertainAgent->act($taskType, 'Draft a reply.', []);
+    } catch (AiProviderUncertainException) {
+        $threwUncertain = true;
+    }
+    $check($threwUncertain, 'a provider call with no response at all raises uncertainty, not a definite failure');
+
+    $uncertainProposal = current(array_filter($proposals->recent(5), static fn (array $p) => $p['task_type'] === $taskType && $p['status'] === 'uncertain'));
+    $check($uncertainProposal !== false, 'the proposal is left in an uncertain state awaiting reconciliation');
+    $reservedEstimate = $deadProvider->estimateMaxCostCents('Draft a reply.', []);
+    $check(abs((float) $uncertainProposal['cost_cents'] - $reservedEstimate) < 0.0001, 'an uncertain proposal keeps its full worst-case reservation, never settled to a guessed cost');
+    $check(($proposals->costTodayCents()) >= $reservedEstimate, 'an uncertain proposal still counts at its reserved cost against the budget until reconciled');
+
+    $proposals->resolveUncertain((int) $uncertainProposal['id'], 0.0123);
+    $resolved = $proposals->find((int) $uncertainProposal['id']);
+    $check($resolved['status'] === 'failed' && abs((float) $resolved['cost_cents'] - 0.0123) < 0.0001, 'reconciling an uncertain proposal against the provider\'s own billing record settles its real cost');
 } finally {
     $cleanup();
 }

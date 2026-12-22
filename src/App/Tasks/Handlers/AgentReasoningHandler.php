@@ -9,8 +9,11 @@ use LjHoliday\App\Agent\AgentProposalRepository;
 use LjHoliday\App\Agent\AgentService;
 use LjHoliday\App\Agent\ObjectiveRepository;
 use LjHoliday\App\Agent\OpportunityRepository;
+use LjHoliday\App\Agent\ProspectRepository;
+use LjHoliday\App\Agent\ResearchEvidenceRepository;
 use LjHoliday\App\Business\ActivityLog;
 use LjHoliday\App\Business\LedgerRepository;
+use LjHoliday\App\Business\ProductRepository;
 use LjHoliday\App\Tasks\TaskHandler;
 use LjHoliday\App\Tasks\TaskQueue;
 use Throwable;
@@ -21,6 +24,11 @@ use Throwable;
  * due, through the same AgentService::act() authorization path CLI use goes through -- nothing
  * here bypasses suspension or either budget ceiling. Self-perpetuating, same pattern as
  * orders.reconcile and email.ingest.
+ *
+ * The context it builds is meant to be sufficient on its own for the model to determine its
+ * next action independently: not just this objective's own opportunities, but every existing
+ * product and its price, acquisition channels and prospect pipeline, and real financial
+ * outcomes -- the whole state of the business, not a hand-picked slice of it.
  */
 final class AgentReasoningHandler implements TaskHandler
 {
@@ -37,6 +45,9 @@ final class AgentReasoningHandler implements TaskHandler
         private readonly TaskQueue $queue,
         private readonly ActivityLog $activity,
         private readonly LedgerRepository $ledger,
+        private readonly ProductRepository $products,
+        private readonly ProspectRepository $prospects,
+        private readonly ResearchEvidenceRepository $evidence,
     ) {
     }
 
@@ -87,9 +98,11 @@ final class AgentReasoningHandler implements TaskHandler
     /** @param array<string, mixed> $objective */
     private function reasonAbout(array $objective): void
     {
+        $objectiveId = (int) $objective['id'];
+
         $context = [
             'objective' => [
-                'id' => (int) $objective['id'],
+                'id' => $objectiveId,
                 'description' => $objective['description'],
                 'status' => $objective['status'],
                 'priority' => (int) $objective['priority'],
@@ -100,8 +113,50 @@ final class AgentReasoningHandler implements TaskHandler
                     'description' => $o['description'],
                     'status' => $o['status'],
                     'evaluation_score' => $o['evaluation_score'] !== null ? (int) $o['evaluation_score'] : null,
+                    'product_id' => $o['product_id'] !== null ? (int) $o['product_id'] : null,
                 ],
-                $this->opportunities->allForObjective((int) $objective['id']),
+                $this->opportunities->allForObjective($objectiveId),
+            ),
+            // Every existing product, not only ones created under this objective: a strategy
+            // decision needs the whole business's state, not a slice of it.
+            'products' => array_map(
+                static fn (array $p): array => [
+                    'slug' => $p['slug'],
+                    'status' => $p['status'],
+                    'product_type' => $p['product_type'],
+                    'amount_cents' => $p['metadata']['amount_cents'] ?? null,
+                    'currency' => $p['metadata']['currency'] ?? null,
+                    'has_deliverable' => isset($p['metadata']['download_path']),
+                    'has_price' => isset($p['metadata']['stripe_price_id']) || $p['product_type'] !== 'digital',
+                ],
+                $this->products->all(),
+            ),
+            // Research already on file for this objective: what has actually been found
+            // about real demand, not what the model might otherwise invent.
+            'research_evidence' => array_map(
+                static fn (array $e): array => [
+                    'id' => (int) $e['id'],
+                    'query' => $e['query'],
+                    'title' => $e['title'],
+                    'source_url' => $e['source_url'],
+                    'snippet' => $e['snippet'],
+                ],
+                $this->evidence->recentForObjective($objectiveId, 10),
+            ),
+            // The acquisition pipeline, by status, so the model can see what is already
+            // discovered/qualified/contacted without having to rediscover it.
+            'prospects' => [
+                'discovered' => count($this->prospects->all('discovered')),
+                'qualified' => count($this->prospects->all('qualified')),
+                'contacted' => count($this->prospects->all('contacted')),
+                'disqualified' => count($this->prospects->all('disqualified')),
+            ],
+            // Discovered prospects actually awaiting qualification, by id -- a count alone
+            // cannot be acted on; qualify_prospect needs to name a real prospect_id, exactly
+            // like discover_prospect needs a real research_evidence_id.
+            'pending_qualification' => array_map(
+                static fn (array $p): array => ['id' => (int) $p['id'], 'email' => $p['email'], 'rationale' => $p['rationale']],
+                array_slice($this->prospects->all('discovered'), 0, 5),
             ),
             'recent_proposals' => array_map(
                 static fn (array $p): array => [
@@ -109,7 +164,7 @@ final class AgentReasoningHandler implements TaskHandler
                     'status' => $p['status'],
                     'rationale' => $p['rationale'],
                 ],
-                $this->proposals->recent(5),
+                $this->proposals->recent(8),
             ),
             // Financial performance evaluation: real revenue/expense, overall and per product,
             // so the model can judge whether an already-published product is working and
@@ -120,15 +175,33 @@ final class AgentReasoningHandler implements TaskHandler
             ],
         ];
 
+        // The next qualified, never-contacted prospect, if one exists: a deterministic
+        // selection made here in code, not left to the model, exactly like 'reply''s
+        // conversation_id -- the model may choose the outreach action, but never who it goes
+        // to. Present only when one is actually available, so outreach is simply not an
+        // authorized option otherwise.
+        $nextProspect = $this->prospects->nextQualifiedUncontacted();
+        if ($nextProspect !== null) {
+            $context['identity'] = 'sales';
+            $context['prospect_id'] = (int) $nextProspect['id'];
+        }
+
         $prompt = 'Take the single next bounded action that advances this business objective, '
-            . 'using financial_performance to judge whether anything already published is '
-            . 'working. If it has no opportunities yet, propose one. If an opportunity is '
-            . 'proposed but not evaluated, evaluate it. If one is approved but has no product, '
-            . 'create one. If a draft product has no price, price it. If it is priced, publish '
-            . 'it. If a published product is performing poorly, retire it and adjust strategy: '
-            . 'set_objective with a revised description or priority. If the objective is finished '
-            . 'or cannot proceed, set_objective with status completed or blocked. Otherwise '
-            . 'record a note explaining what you are waiting on.';
+            . 'using the full context given -- every existing product and its pricing, research '
+            . 'already on file, the acquisition pipeline, recent proposals and real financial '
+            . 'performance -- to decide for yourself what that action is. As a guide: an '
+            . 'opportunity should be grounded in research_market before you propose or evaluate '
+            . 'it if real-world demand actually matters to the decision. Once an opportunity is '
+            . 'approved, create a product (a digital product\'s content is written by you, not '
+            . 'a placeholder); price a draft product once it has a deliverable; publish a priced '
+            . 'product. To acquire a customer, first research_market for where real prospects '
+            . 'for this product can be found, discover_prospect with evidence establishing why '
+            . 'contact is appropriate, then qualify_prospect; outreach is only ever authorized '
+            . 'to the one qualified prospect this context names, if any. Use financial_performance '
+            . 'to judge whether anything already published is working, and retire a poorly '
+            . 'performing product, adjusting strategy with set_objective. If the objective is '
+            . 'finished or cannot proceed, set_objective with status completed or blocked. '
+            . 'Otherwise record a note explaining what you are waiting on.';
 
         $this->agent->act('objective.step', $prompt, $context);
     }

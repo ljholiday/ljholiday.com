@@ -89,5 +89,79 @@ if ($method === 'GET' && preg_match('~^/v1/payment_intents/(pi_[a-zA-Z0-9_]+)$~D
     }
 }
 
+// Stands in for Stripe's own Products/Prices API, for StripeProductService's test-mode
+// provisioning (tests/commerce.php, tests/e2e.php). Each object is stored as a file keyed by
+// its own id, exactly like the Checkout/PaymentIntent fixtures above.
+if ($path === '/v1/products' && $method === 'POST') {
+    $id = 'prod_test_' . bin2hex(random_bytes(8));
+    $data = [
+        'id' => $id, 'object' => 'product', 'active' => true,
+        'name' => (string) ($_POST['name'] ?? ''),
+        'metadata' => is_array($_POST['metadata'] ?? null) ? $_POST['metadata'] : [],
+    ];
+    file_put_contents($directory . '/' . $id . '.json', json_encode($data, JSON_THROW_ON_ERROR), LOCK_EX);
+    echo json_encode($data);
+    exit;
+}
+
+if ($path === '/v1/products/search' && $method === 'GET') {
+    $query = (string) ($_GET['query'] ?? '');
+    preg_match("/metadata\['ljholiday_slug'\]:'([^']*)'/", $query, $slugMatch);
+    $slug = $slugMatch[1] ?? '';
+
+    $data = [];
+    foreach (glob($directory . '/prod_test_*.json') ?: [] as $file) {
+        $product = json_decode((string) file_get_contents($file), true, flags: JSON_THROW_ON_ERROR);
+        if (($product['metadata']['ljholiday_slug'] ?? '') === $slug && ($product['active'] ?? false)) {
+            $data[] = $product;
+        }
+    }
+    echo json_encode(['object' => 'search_result', 'data' => $data, 'has_more' => false, 'next_page' => null]);
+    exit;
+}
+
+if ($path === '/v1/prices' && $method === 'POST') {
+    $id = 'price_test_' . bin2hex(random_bytes(8));
+    $data = [
+        'id' => $id, 'object' => 'price', 'active' => true,
+        'product' => (string) ($_POST['product'] ?? ''),
+        'unit_amount' => (int) ($_POST['unit_amount'] ?? 0),
+        'currency' => strtolower((string) ($_POST['currency'] ?? 'usd')),
+        'lookup_key' => (string) ($_POST['lookup_key'] ?? ''),
+        'metadata' => is_array($_POST['metadata'] ?? null) ? $_POST['metadata'] : [],
+    ];
+    file_put_contents($directory . '/' . $id . '.json', json_encode($data, JSON_THROW_ON_ERROR), LOCK_EX);
+    echo json_encode($data);
+    exit;
+}
+
+if ($path === '/v1/prices' && $method === 'GET') {
+    $lookupKeys = $_GET['lookup_keys'] ?? [];
+    $wantActive = ($_GET['active'] ?? '') === 'true';
+
+    $data = [];
+    foreach (glob($directory . '/price_test_*.json') ?: [] as $file) {
+        $price = json_decode((string) file_get_contents($file), true, flags: JSON_THROW_ON_ERROR);
+        if (in_array($price['lookup_key'] ?? '', $lookupKeys, true) && (!$wantActive || ($price['active'] ?? false))) {
+            $data[] = $price;
+        }
+    }
+    echo json_encode(['object' => 'list', 'data' => $data, 'has_more' => false]);
+    exit;
+}
+
+if ($method === 'POST' && preg_match('~^/v1/prices/(price_test_[a-f0-9]+)$~D', $path, $match)) {
+    $record = $directory . '/' . $match[1] . '.json';
+    if (is_file($record)) {
+        $price = json_decode((string) file_get_contents($record), true, flags: JSON_THROW_ON_ERROR);
+        if (isset($_POST['active'])) {
+            $price['active'] = filter_var($_POST['active'], FILTER_VALIDATE_BOOL);
+        }
+        file_put_contents($record, json_encode($price, JSON_THROW_ON_ERROR), LOCK_EX);
+        echo json_encode($price);
+        exit;
+    }
+}
+
 http_response_code(404);
 echo json_encode(['error' => ['message' => 'Unknown fixture route.']]);

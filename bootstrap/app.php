@@ -7,8 +7,13 @@ use LjHoliday\App\Agent\AgentActionExecutor;
 use LjHoliday\App\Agent\AgentProposalRepository;
 use LjHoliday\App\Agent\AgentService;
 use LjHoliday\App\Agent\AnthropicProvider;
+use LjHoliday\App\Agent\BraveSearchProvider;
+use LjHoliday\App\Agent\CommercialResearchService;
 use LjHoliday\App\Agent\ObjectiveRepository;
 use LjHoliday\App\Agent\OpportunityRepository;
+use LjHoliday\App\Agent\ProspectRepository;
+use LjHoliday\App\Agent\ResearchEvidenceRepository;
+use LjHoliday\App\Agent\SearchProvider;
 use LjHoliday\App\Business\ActivityLog;
 use LjHoliday\App\Business\LedgerRepository;
 use LjHoliday\App\Business\OperationalSettings;
@@ -17,6 +22,7 @@ use LjHoliday\App\Commerce\CheckoutService;
 use LjHoliday\App\Commerce\OrderRepository;
 use LjHoliday\App\Commerce\ShelfpressReconciliationService;
 use LjHoliday\App\Commerce\StripeGateway;
+use LjHoliday\App\Commerce\StripeProductService;
 use LjHoliday\App\Communications\ContactRepository;
 use LjHoliday\App\Communications\ConversationRepository;
 use LjHoliday\App\Communications\IdentityResolver;
@@ -83,7 +89,8 @@ $app->container()->bind(IngestMailHandler::class, static function (Container $c)
 });
 
 $app->container()->singleton(AnthropicProvider::class, new AnthropicProvider($config['agent']));
-$app->container()->bind(AgentActionExecutor::class, static function (Container $c): AgentActionExecutor {
+$app->container()->singleton(SearchProvider::class, new BraveSearchProvider($config['research']));
+$app->container()->bind(AgentActionExecutor::class, static function (Container $c) use ($config): AgentActionExecutor {
     return new AgentActionExecutor(
         $c->get(ContactRepository::class),
         $c->get(ConversationRepository::class),
@@ -92,6 +99,11 @@ $app->container()->bind(AgentActionExecutor::class, static function (Container $
         $c->get(ObjectiveRepository::class),
         $c->get(OpportunityRepository::class),
         $c->get(ProductRepository::class),
+        $c->get(ProspectRepository::class),
+        $c->get(ResearchEvidenceRepository::class),
+        $c->get(CommercialResearchService::class),
+        $c->get(StripeProductService::class),
+        $config['paths']['storage'] . '/products',
     );
 });
 $app->container()->bind(AgentService::class, static function (Container $c): AgentService {
@@ -106,6 +118,12 @@ $app->container()->bind(AgentService::class, static function (Container $c): Age
 });
 $app->container()->bind(ShelfpressReconciliationService::class, static function (Container $c): ShelfpressReconciliationService {
     return new ShelfpressReconciliationService($c->get(StripeGateway::class), $c->get(LedgerRepository::class));
+});
+$app->container()->bind(StripeProductService::class, static function (Container $c): StripeProductService {
+    return new StripeProductService($c->get(StripeGateway::class));
+});
+$app->container()->bind(CommercialResearchService::class, static function (Container $c): CommercialResearchService {
+    return new CommercialResearchService($c->get(SearchProvider::class), $c->get(ResearchEvidenceRepository::class));
 });
 $app->container()->bind(ReconcileShelfpressHandler::class, static function (Container $c): ReconcileShelfpressHandler {
     return new ReconcileShelfpressHandler(
@@ -124,6 +142,9 @@ $app->container()->bind(AgentReasoningHandler::class, static function (Container
         $c->get(TaskQueue::class),
         $c->get(ActivityLog::class),
         $c->get(LedgerRepository::class),
+        $c->get(ProductRepository::class),
+        $c->get(ProspectRepository::class),
+        $c->get(ResearchEvidenceRepository::class),
     );
 });
 

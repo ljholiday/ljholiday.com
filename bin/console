@@ -5,8 +5,10 @@ declare(strict_types=1);
 
 use LjHoliday\App\Agent\AgentProposalRepository;
 use LjHoliday\App\Agent\AgentService;
+use LjHoliday\App\Agent\CommercialResearchService;
 use LjHoliday\App\Agent\ObjectiveRepository;
 use LjHoliday\App\Agent\OpportunityRepository;
+use LjHoliday\App\Agent\ProspectRepository;
 use LjHoliday\App\Business\ActivityLog;
 use LjHoliday\App\Business\LedgerRepository;
 use LjHoliday\App\Business\OperationalSettings;
@@ -300,6 +302,51 @@ $commands = [
         return 0;
     },
 
+    'agent:uncertain' => static function () use ($app): int {
+        foreach ($app->container()->get(AgentProposalRepository::class)->uncertain() as $proposal) {
+            printf(
+                "#%-5d %-20s reserved_cost_cents=%-9.4f %s\n",
+                $proposal['id'], $proposal['task_type'], (float) $proposal['cost_cents'], $proposal['created_at'],
+            );
+        }
+
+        return 0;
+    },
+
+    'agent:reconcile' => static function (array $args) use ($app): int {
+        [$id, $costCents] = $args + [null, null];
+        if ($id === null || $costCents === null) {
+            fwrite(STDERR, "Usage: agent:reconcile ID COST_CENTS\n");
+
+            return 64;
+        }
+        $app->container()->get(AgentProposalRepository::class)->resolveUncertain((int) $id, (float) $costCents);
+        echo "Reconciled proposal #{$id} at {$costCents} cents.\n";
+
+        return 0;
+    },
+
+    'research:run' => static function (array $args) use ($app): int {
+        [$query, $objectiveId] = $args + [null, null];
+        if ($query === null) {
+            fwrite(STDERR, "Usage: research:run QUERY [OBJECTIVE_ID]\n");
+
+            return 64;
+        }
+        $found = $app->container()->get(CommercialResearchService::class)->research($query, $objectiveId !== null ? (int) $objectiveId : null);
+        echo "Found and recorded {$found} result(s).\n";
+
+        return 0;
+    },
+
+    'prospects:list' => static function (array $args) use ($app): int {
+        foreach ($app->container()->get(ProspectRepository::class)->all($args[0] ?? null) as $prospect) {
+            printf("#%-5d %-12s %-30s channel=%-8s %s\n", $prospect['id'], $prospect['status'], $prospect['email'], $prospect['channel'], $prospect['created_at']);
+        }
+
+        return 0;
+    },
+
     'task:enqueue' => static function (array $args) use ($app): int {
         [$type, $category, $payloadJson] = $args + [null, 'discretionary', '{}'];
         if ($type === null) {
@@ -395,7 +442,7 @@ $commands = [
 
         try {
             $pdo = $app->container()->get(PDO::class);
-            foreach (['products', 'ledger_entries', 'tasks', 'activity_log', 'operational_settings', 'orders', 'order_reversals', 'checkout_rate_limits', 'contacts', 'conversations', 'messages', 'suppressions', 'agent_proposals', 'objectives', 'opportunities'] as $table) {
+            foreach (['products', 'ledger_entries', 'tasks', 'activity_log', 'operational_settings', 'orders', 'order_reversals', 'checkout_rate_limits', 'contacts', 'conversations', 'messages', 'suppressions', 'agent_proposals', 'objectives', 'opportunities', 'research_evidence', 'prospects'] as $table) {
                 $pdo->query("SELECT 1 FROM {$table} LIMIT 0");
             }
         } catch (Throwable $error) {
