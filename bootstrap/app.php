@@ -6,7 +6,17 @@ use Dotenv\Dotenv;
 use LjHoliday\App\Commerce\CheckoutService;
 use LjHoliday\App\Commerce\OrderRepository;
 use LjHoliday\App\Commerce\StripeGateway;
+use LjHoliday\App\Business\ActivityLog;
+use LjHoliday\App\Communications\ContactRepository;
+use LjHoliday\App\Communications\ConversationRepository;
+use LjHoliday\App\Communications\IdentityResolver;
+use LjHoliday\App\Communications\Mailer;
+use LjHoliday\App\Communications\MessageRepository;
+use LjHoliday\App\Communications\OutboundMessageService;
+use LjHoliday\App\Communications\SuppressionRepository;
 use LjHoliday\App\Database\Connection;
+use LjHoliday\App\Tasks\Handlers\IngestMailHandler;
+use LjHoliday\App\Tasks\TaskQueue;
 use LjHoliday\Framework\Application;
 use LjHoliday\Framework\Container\Container;
 
@@ -32,6 +42,31 @@ $app->container()->bind(CheckoutService::class, static function (Container $c) u
         $c->get(OrderRepository::class),
         $config['app']['url'],
         $config['commerce']['stripe_webhook_secret'],
+    );
+});
+$app->container()->singleton(Mailer::class, new Mailer($config['communications']));
+$app->container()->singleton(IdentityResolver::class, new IdentityResolver($config['communications']['identities']));
+$app->container()->bind(OutboundMessageService::class, static function (Container $c) use ($config): OutboundMessageService {
+    return new OutboundMessageService(
+        $c->get(ContactRepository::class),
+        $c->get(ConversationRepository::class),
+        $c->get(MessageRepository::class),
+        $c->get(SuppressionRepository::class),
+        $c->get(TaskQueue::class),
+        $config['communications']['outbound_enabled'],
+        $config['communications']['identities'],
+    );
+});
+$app->container()->bind(IngestMailHandler::class, static function (Container $c) use ($config): IngestMailHandler {
+    return new IngestMailHandler(
+        $config['communications']['imap'],
+        $c->get(IdentityResolver::class),
+        $c->get(ContactRepository::class),
+        $c->get(ConversationRepository::class),
+        $c->get(MessageRepository::class),
+        $c->get(SuppressionRepository::class),
+        $c->get(TaskQueue::class),
+        $c->get(ActivityLog::class),
     );
 });
 
