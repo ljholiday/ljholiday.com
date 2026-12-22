@@ -20,7 +20,8 @@
         "test": "php tests/run.php",
         "test:business": "php tests/business.php",
         "test:commerce": "php tests/commerce.php",
-        "test:communications": "php tests/communications.php"
+        "test:communications": "php tests/communications.php",
+        "test:agent": "php tests/agent.php"
     },
     "config": {
         "sort-packages": true
