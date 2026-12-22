@@ -38,4 +38,12 @@ return [
         // it per environment if a deployment's real database name does not fit it.
         'migration_name_pattern' => $env('DB_MIGRATION_NAME_PATTERN', '/^(?:[a-z0-9_]+_)?ljholiday$/i'),
     ],
+    'commerce' => [
+        'checkout_enabled' => $boolean('CHECKOUT_ENABLED', false),
+        'stripe_key' => $env('STRIPE_SECRET_KEY', ''),
+        'stripe_webhook_secret' => $env('STRIPE_WEBHOOK_SECRET', ''),
+        'stripe_checkout_origin' => $env('STRIPE_CHECKOUT_ORIGIN', 'https://checkout.stripe.com'),
+        // Loopback-only: points Stripe API calls at a local test fixture instead of stripe.com.
+        'stripe_mock_url' => $env('STRIPE_MOCK_URL', ''),
+    ],
 ];
