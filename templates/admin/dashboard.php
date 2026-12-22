@@ -336,6 +336,72 @@
                 <?php endforeach; ?>
             </ul>
         </section>
+
+        <section>
+            <h2>Controls</h2>
+
+            <p>Autonomous operation is currently
+                <strong><?= $controls['suspended'] ? 'suspended' : 'resumed' ?></strong>.</p>
+            <form method="post" action="/admin/controls/<?= $controls['suspended'] ? 'resume' : 'suspend' ?>">
+                <input type="hidden" name="_csrf" value="<?= htmlspecialchars((string) $csrfToken) ?>">
+                <button type="submit"><?= $controls['suspended'] ? 'Resume' : 'Suspend' ?></button>
+            </form>
+
+            <h3>Budgets</h3>
+            <form method="post" action="/admin/controls/budget">
+                <input type="hidden" name="_csrf" value="<?= htmlspecialchars((string) $csrfToken) ?>">
+                <label>
+                    AI daily budget (cents)
+                    <input type="number" step="0.0001" min="0" name="ai_daily_budget_cents"
+                        value="<?= htmlspecialchars((string) $controls['ai_daily_budget_cents']) ?>">
+                </label>
+                <label>
+                    Total operating capital (cents)
+                    <input type="number" step="0.0001" min="0" name="total_operating_capital_cents"
+                        value="<?= htmlspecialchars((string) $controls['total_operating_capital_cents']) ?>">
+                </label>
+                <button type="submit">Save budgets</button>
+            </form>
+
+            <h3>Objectives</h3>
+            <?php foreach ($controls['objectives'] as $objective): ?>
+                <form method="post" action="/admin/controls/objectives/<?= (int) $objective['id'] ?>">
+                    <input type="hidden" name="_csrf" value="<?= htmlspecialchars((string) $csrfToken) ?>">
+                    <p>#<?= (int) $objective['id'] ?></p>
+                    <label>
+                        Description
+                        <textarea name="description" rows="2"><?= htmlspecialchars($objective['description']) ?></textarea>
+                    </label>
+                    <label>
+                        Status
+                        <select name="status">
+                            <?php foreach (['active', 'completed', 'blocked'] as $status): ?>
+                                <option value="<?= $status ?>" <?= $objective['status'] === $status ? 'selected' : '' ?>><?= $status ?></option>
+                            <?php endforeach; ?>
+                        </select>
+                    </label>
+                    <label>
+                        Priority
+                        <input type="number" name="priority" value="<?= (int) $objective['priority'] ?>">
+                    </label>
+                    <button type="submit">Save</button>
+                </form>
+            <?php endforeach; ?>
+
+            <h4>New objective</h4>
+            <form method="post" action="/admin/controls/objectives">
+                <input type="hidden" name="_csrf" value="<?= htmlspecialchars((string) $csrfToken) ?>">
+                <label>
+                    Description
+                    <textarea name="description" rows="3"></textarea>
+                </label>
+                <label>
+                    Priority
+                    <input type="number" name="priority" value="0">
+                </label>
+                <button type="submit">Create objective</button>
+            </form>
+        </section>
     </main>
 </body>
 </html>

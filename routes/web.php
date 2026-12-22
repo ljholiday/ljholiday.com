@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use LjHoliday\App\Controller\AdminAuthController;
+use LjHoliday\App\Controller\AdminControlsController;
 use LjHoliday\App\Controller\AdminDashboardController;
 use LjHoliday\App\Controller\CheckoutController;
 use LjHoliday\App\Controller\HomeController;
@@ -25,6 +26,11 @@ return static function (Application $app): void {
     $app->router()->post('/admin/login', [AdminAuthController::class, 'login'], 'admin.login.submit');
     $app->router()->post('/admin/logout', [AdminAuthController::class, 'logout'], 'admin.logout');
     $app->router()->get('/admin', [AdminDashboardController::class, 'index'], 'admin.dashboard');
+    $app->router()->post('/admin/controls/suspend', [AdminControlsController::class, 'suspend'], 'admin.controls.suspend');
+    $app->router()->post('/admin/controls/resume', [AdminControlsController::class, 'resume'], 'admin.controls.resume');
+    $app->router()->post('/admin/controls/budget', [AdminControlsController::class, 'setBudget'], 'admin.controls.budget');
+    $app->router()->post('/admin/controls/objectives', [AdminControlsController::class, 'createObjective'], 'admin.controls.objectives.create');
+    $app->router()->post('/admin/controls/objectives/{id}', [AdminControlsController::class, 'updateObjective'], 'admin.controls.objectives.update');
 
     // Catch-all: must stay last so it never shadows a more specific route above.
     $app->router()->get('/{slug}', [ProductController::class, 'show'], 'product.show');
