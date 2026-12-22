@@ -8,10 +8,10 @@ if (!$directory || !is_dir($directory) || ($_SERVER['REMOTE_ADDR'] ?? '') !== '1
     exit;
 }
 
-header('Content-Type: application/json');
 $path = parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH);
 
 if ($path === '/res/v1/web/search' && ($_SERVER['HTTP_X_SUBSCRIPTION_TOKEN'] ?? '') !== '') {
+    header('Content-Type: application/json');
     $query = (string) ($_GET['q'] ?? '');
     $file = $directory . '/search-results.json';
     // A scripted fixture: the test writes the exact results this query should "find", keyed by
@@ -23,5 +23,26 @@ if ($path === '/res/v1/web/search' && ($_SERVER['HTTP_X_SUBSCRIPTION_TOKEN'] ?? 
     exit;
 }
 
+// Any other path simulates a search result's own source page, fetched directly by
+// PageContentFetcher -- real retrieval of real (if canned) content, not a mock of that class.
+// A test pointing a result's url at /no-invitation or /unreachable exercises the cases where
+// retrieval succeeds but shows no actual invitation to contact, or fails outright; any other
+// path is content that genuinely does invite contact.
+if ($path === '/no-invitation') {
+    header('Content-Type: text/html');
+    echo '<html><body>Just a plain article page, nothing addressed to a reader in particular.</body></html>';
+    exit;
+}
+if ($path === '/unreachable') {
+    http_response_code(404);
+    exit;
+}
+if ($path !== null && $path !== '/') {
+    header('Content-Type: text/html');
+    echo '<html><body>We are actively looking for a partner for this -- please contact us or get in touch to discuss working together.</body></html>';
+    exit;
+}
+
 http_response_code(404);
+header('Content-Type: application/json');
 echo json_encode(['error' => ['message' => 'Unknown fixture route.']]);

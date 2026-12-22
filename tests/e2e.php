@@ -23,9 +23,25 @@ declare(strict_types=1);
  * progress (not merely in isolation), and a replayed fulfillment -- as a retried webhook would
  * cause -- never double-records revenue.
  *
- * Only this test's own objective, product and contact are ever touched; nothing here reaches
- * production, spends real money, sends real mail or publishes anything publicly.
+ * Finding: acceptance testing runs against its own isolated database (DB_DATABASE overridden
+ * below, before bootstrap/app.php loads, to a dedicated `test_ljholiday` database -- never the
+ * real `ljholiday` one), so the broad task-reschedule UPDATE and pending-reasoning-task DELETE
+ * this test's cleanup performs are safe by construction: isolation is a property of which
+ * database the connection points at, not of how narrowly a query's WHERE clause is written.
+ * Nothing here reaches production, spends real money, sends real mail or publishes anything
+ * publicly.
+ *
+ * One-time setup, before this test can run (never performed automatically, since this process
+ * has no privilege to create databases or grant itself access):
+ *   CREATE DATABASE IF NOT EXISTS test_ljholiday CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+ *   GRANT ALL PRIVILEGES ON test_ljholiday.* TO 'ljholiday'@'localhost';
+ *   FLUSH PRIVILEGES;
+ * then once: DB_DATABASE=test_ljholiday php bin/console migrate:up
  */
+
+// Point at a dedicated database for this run, before anything in bootstrap/app.php connects --
+// the real `ljholiday` database is never touched by this test.
+$_ENV['DB_DATABASE'] = 'test_ljholiday';
 
 $fixtureDir = sys_get_temp_dir() . '/ljholiday-e2e-search-' . bin2hex(random_bytes(8));
 mkdir($fixtureDir);
@@ -100,10 +116,13 @@ file_put_contents($stripeDir . '/amount_cents', '1900');
 file_put_contents($stripeDir . '/currency', 'usd');
 
 // A fixed set of canned "market" results: simulated market conditions, present throughout the
-// run, exactly like a real search index would be -- not written per-call by this test.
+// run, exactly like a real search index would be -- not written per-call by this test. Each
+// result's own url is retrieved for real by the application (finding: retrieval and evaluation
+// of original sources), so it must point at a real page -- the search fixture itself serves one
+// for any path it does not reserve for the search API, with genuinely inviting content.
 file_put_contents($fixtureDir . '/search-results.json', json_encode([
-    ['title' => 'People are actively asking for this', 'url' => 'https://example.test/demand-1', 'description' => 'A real recurring request for exactly this kind of guide.'],
-    ['title' => 'A second independent demand signal', 'url' => 'https://example.test/demand-2', 'description' => 'Corroborating evidence of real interest.'],
+    ['title' => 'People are actively asking for this', 'url' => "http://127.0.0.1:{$searchPort}/demand-1", 'description' => 'A real recurring request for exactly this kind of guide.'],
+    ['title' => 'A second independent demand signal', 'url' => "http://127.0.0.1:{$searchPort}/demand-2", 'description' => 'Corroborating evidence of real interest.'],
 ], JSON_THROW_ON_ERROR));
 
 use LjHoliday\App\Agent\AgentProposalRepository;
@@ -138,6 +157,8 @@ $settings = $app->container()->get(OperationalSettings::class);
 $originalSuspended = $settings->isSuspended();
 $originalDailyBudget = $settings->get('ai_daily_budget_cents', '0');
 $originalTotalCapital = $settings->get('total_operating_capital_cents', '0');
+$originalResearchEnabled = $settings->get('research_enabled', 'false');
+$originalPublicationEnabled = $settings->get('publication_enabled', 'false');
 
 $objectiveId = null;
 $productSlug = null;
@@ -190,6 +211,7 @@ $cleanupData = static function () use (&$objectiveId, &$productSlug, $pdo, $buye
 $cleanup = static function () use (
     $cleanupData, $fixtureDir, $stripeDir, $spoolDir, $processes,
     $settings, $originalSuspended, $originalDailyBudget, $originalTotalCapital,
+    $originalResearchEnabled, $originalPublicationEnabled,
 ): void {
     $cleanupData();
     if ($originalSuspended) {
@@ -199,6 +221,8 @@ $cleanup = static function () use (
     }
     $settings->set('ai_daily_budget_cents', (string) $originalDailyBudget);
     $settings->set('total_operating_capital_cents', (string) $originalTotalCapital);
+    $settings->set('research_enabled', (string) $originalResearchEnabled);
+    $settings->set('publication_enabled', (string) $originalPublicationEnabled);
 
     foreach ($processes as $process) {
         if (is_resource($process)) {
@@ -237,6 +261,11 @@ try {
     $settings->resume();
     $settings->set('ai_daily_budget_cents', '100000');
     $settings->set('total_operating_capital_cents', '100000');
+    // Finding: research and publication are each off by default on a fresh installation; the
+    // owner must authorize them independently of suspend/resume. This acceptance run represents
+    // an owner who has already done so for both.
+    $settings->set('research_enabled', 'true');
+    $settings->set('publication_enabled', 'true');
 
     // --- Start with nothing but a business objective and authorized operating limits ---
     $objectiveId = $objectives->create('test-phase7: build and sell a small digital product line', 5);

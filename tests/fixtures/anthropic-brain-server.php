@@ -50,11 +50,26 @@ $decide = static function () use ($objective, $opportunities, $products, $eviden
         ];
     }
 
+    $fetchedEvidenceIds = array_values(array_map(
+        static fn (array $e): int => (int) $e['id'],
+        array_filter($evidence, static fn (array $e): bool => $e['retrieval_status'] === 'fetched'),
+    ));
+
     foreach ($opportunities as $opportunity) {
         if ($opportunity['status'] === 'proposed') {
+            if ($fetchedEvidenceIds === []) {
+                // Evidence exists but none of it was actually retrieved yet (a transient
+                // fetch failure) -- research again rather than approving on unverified listings.
+                return [
+                    'action_type' => 'research_market',
+                    'action_payload' => ['query' => $objective['description'], 'objective_id' => $objectiveId],
+                    'rationale' => 'The evidence on file was never actually retrieved; try again.',
+                ];
+            }
+
             return [
                 'action_type' => 'evaluate_opportunity',
-                'action_payload' => ['opportunity_id' => $opportunity['id'], 'score' => 80, 'rationale' => 'Real demand signals are on file.', 'status' => 'approved'],
+                'action_payload' => ['opportunity_id' => $opportunity['id'], 'score' => 80, 'rationale' => 'Real demand signals are on file.', 'status' => 'approved', 'evidence_ids' => $fetchedEvidenceIds],
                 'rationale' => 'Evidence supports this opportunity.',
             ];
         }
@@ -149,11 +164,20 @@ $decide = static function () use ($objective, $opportunities, $products, $eviden
             ];
         }
 
-        if ($evidence !== []) {
+        $approvedOpportunity = null;
+        foreach ($opportunities as $opportunity) {
+            if ($opportunity['status'] === 'approved') {
+                $approvedOpportunity = $opportunity;
+                break;
+            }
+        }
+
+        if ($fetchedEvidenceIds !== [] && $approvedOpportunity !== null) {
             return [
                 'action_type' => 'discover_prospect',
                 'action_payload' => [
-                    'research_evidence_id' => $evidence[0]['id'],
+                    'opportunity_id' => $approvedOpportunity['id'],
+                    'research_evidence_id' => $fetchedEvidenceIds[0],
                     'email' => 'buyer-test-phase7@example.test',
                     'channel' => 'email',
                     'rationale' => 'This address matches the demand signal already on file.',

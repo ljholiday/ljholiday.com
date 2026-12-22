@@ -110,17 +110,23 @@ use LjHoliday\App\Agent\AgentProposalRepository;
 use LjHoliday\App\Agent\AgentService;
 use LjHoliday\App\Agent\AiProviderUncertainException;
 use LjHoliday\App\Agent\AnthropicProvider;
+use LjHoliday\App\Agent\CommercialResearchService;
 use LjHoliday\App\Agent\ObjectiveRepository;
 use LjHoliday\App\Agent\OpportunityRepository;
+use LjHoliday\App\Agent\PageContentFetcher;
 use LjHoliday\App\Agent\ProspectRepository;
 use LjHoliday\App\Agent\ResearchEvidenceRepository;
+use LjHoliday\App\Agent\SearchProvider;
 use LjHoliday\App\Business\ActivityLog;
 use LjHoliday\App\Business\LedgerRepository;
 use LjHoliday\App\Business\OperationalSettings;
 use LjHoliday\App\Business\ProductRepository;
+use LjHoliday\App\Commerce\StripeGateway;
+use LjHoliday\App\Commerce\StripeProductService;
 use LjHoliday\App\Communications\ContactRepository;
 use LjHoliday\App\Communications\ConversationRepository;
 use LjHoliday\App\Communications\MessageRepository;
+use LjHoliday\App\Communications\OutboundMessageService;
 use LjHoliday\App\Communications\SuppressionRepository;
 use LjHoliday\App\Tasks\Handlers\AgentReasoningHandler;
 use LjHoliday\App\Tasks\Handlers\SendOutboundMailHandler;
@@ -159,6 +165,8 @@ $settings = $app->container()->get(OperationalSettings::class);
 $originalSuspended = $settings->isSuspended();
 $originalDailyBudget = $settings->get('ai_daily_budget_cents', '0');
 $originalTotalCapital = $settings->get('total_operating_capital_cents', '0');
+$originalResearchEnabled = $settings->get('research_enabled', 'false');
+$originalPublicationEnabled = $settings->get('publication_enabled', 'false');
 
 $productSlug = 'test-phase4-ebook';
 $downloadFile = dirname(__DIR__) . '/storage/products/' . $productSlug . '.txt';
@@ -211,6 +219,7 @@ $cleanup = static function () use (
     $cleanupData, $fixtureDir, $spoolDir, $searchFixtureDir, $stripeFixtureDir,
     $fixtureProcess, $searchFixtureProcess, $stripeFixtureProcess, $settings,
     $originalSuspended, $originalDailyBudget, $originalTotalCapital,
+    $originalResearchEnabled, $originalPublicationEnabled,
 ): void {
     $cleanupData();
 
@@ -222,6 +231,8 @@ $cleanup = static function () use (
     }
     $settings->set('ai_daily_budget_cents', (string) $originalDailyBudget);
     $settings->set('total_operating_capital_cents', (string) $originalTotalCapital);
+    $settings->set('research_enabled', (string) $originalResearchEnabled);
+    $settings->set('publication_enabled', (string) $originalPublicationEnabled);
 
     foreach ([$fixtureProcess, $searchFixtureProcess, $stripeFixtureProcess] as $process) {
         if (is_resource($process)) {
@@ -244,6 +255,11 @@ try {
     $settings->resume();
     $settings->set('ai_daily_budget_cents', '0');
     $settings->set('total_operating_capital_cents', '10000');
+    // Most of this suite exercises the authorized happy path for research/publication; their
+    // own independent-activation gates are exercised separately and explicitly below.
+    $settings->set('research_enabled', 'true');
+    $settings->set('publication_enabled', 'true');
+    $opportunities = $app->container()->get(OpportunityRepository::class);
 
     // --- 1. Safe by default: no budget means no provider call is ever attempted ---
     $blockedByBudget = false;
@@ -355,8 +371,11 @@ try {
     // --- 9. Outreach is bound to its authorized recipient too, and is discretionary not fulfillment ---
     $evidence = $app->container()->get(ResearchEvidenceRepository::class);
     $prospects = $app->container()->get(ProspectRepository::class);
+    $leadOpportunityId = $opportunities->propose(null, 'test-phase4-objective lead opportunity for prospect tests');
+    $opportunities->evaluate($leadOpportunityId, 80, 'test setup approval', 'approved');
     $evidenceId = $evidence->record(null, 'test-phase4 lead source', 'manual-test', 'https://example.test/lead', 'A lead', 'Looks interested.');
-    $leadProspectId = $prospects->discover($leadEmail, 'email', $evidenceId, 'Found via test evidence.');
+    $evidence->recordRetrieval($evidenceId, 'fetched', 'We are always looking for new customers -- please contact us to get started.');
+    $leadProspectId = $prospects->discover($leadEmail, 'email', $evidenceId, 'Found via test evidence.', $leadOpportunityId, 'https://example.test/lead', 'contact us');
     $prospects->qualify($leadProspectId, 'Qualified for the test.');
 
     $respond($anthropicResponse([
@@ -380,7 +399,7 @@ try {
     $check($result['status'] === 'rejected', 'a prospect already contacted can never be contacted again, from any task');
 
     // --- 9c. Re-discovering an email already on file never regresses its status (cross-product dedup) ---
-    $rediscoveredId = $prospects->discover($leadEmail, 'email', $evidenceId, 'A different product rediscovers the same address.');
+    $rediscoveredId = $prospects->discover($leadEmail, 'email', $evidenceId, 'A different product rediscovers the same address.', $leadOpportunityId, 'https://example.test/lead', 'contact us');
     $check($rediscoveredId === $leadProspectId, 'rediscovering an email already on file resolves to the same prospect, never a duplicate');
     $check($prospects->find($leadProspectId)['status'] === 'contacted', 'rediscovery never regresses a prospect already contacted');
 
@@ -492,7 +511,6 @@ try {
     // --- 17. Finding: scheduled reasoning through the task dispatcher, not just manual CLI ---
     $objectives = $app->container()->get(ObjectiveRepository::class);
     $products = $app->container()->get(ProductRepository::class);
-    $opportunities = $app->container()->get(OpportunityRepository::class);
     $queue = $app->container()->get(TaskQueue::class);
     $reasoner = $app->container()->get(AgentReasoningHandler::class);
 
@@ -519,11 +537,11 @@ try {
     $countAfter = count($proposals->recent(50));
     $check($countAfter === $countBefore, 'an objective reasoned about within the cooldown window is skipped on the next scheduled run');
 
-    // --- 18. Commercial research: a real search is run and persisted as evidence, grounding opportunity discovery ---
+    // --- 18. Commercial research: a real search is run, each result's own source page is actually retrieved, and both are persisted as evidence ---
     $researchObjectiveId = $objectives->create('test-phase4-objective: research-backed line', 1);
     file_put_contents($searchFixtureDir . '/search-results.json', json_encode([
-        ['title' => 'Demand signal one', 'url' => 'https://example.test/one', 'description' => 'People are asking for this.'],
-        ['title' => 'Demand signal two', 'url' => 'https://example.test/two', 'description' => 'A second signal.'],
+        ['title' => 'Demand signal one', 'url' => "http://127.0.0.1:{$searchPort}/one", 'description' => 'People are asking for this.'],
+        ['title' => 'Demand signal two', 'url' => "http://127.0.0.1:{$searchPort}/two", 'description' => 'A second signal.'],
     ], JSON_THROW_ON_ERROR));
     $respond($anthropicResponse([
         'action_type' => 'research_market',
@@ -535,25 +553,99 @@ try {
     $researchRows = $evidence->recentForObjective($researchObjectiveId);
     $check(count($researchRows) === 2, 'research_market persists every result it found as evidence');
     $check($researchRows[0]['provider'] === 'brave', 'evidence is attributed to the search provider that found it');
+    $check($researchRows[0]['retrieval_status'] === 'fetched' && str_contains((string) $researchRows[0]['retrieved_excerpt'], 'looking for'), 'research_market actually retrieves each result\'s own source page, not just the search engine\'s snippet');
+    $researchProposal = current(array_filter($proposals->recent(10), static fn (array $p) => $p['action_type'] === 'research_market'));
+    $check($researchProposal !== false && $researchProposal['provider'] === 'brave', 'the research call itself is recorded in the same proposal ledger AI calls use, so its cost is included in the operating budget');
 
-    // --- 19. A prospect must be grounded in evidence already on file, never invented ---
+    // --- 18b. Finding: research_enabled is an independent activation control -- refused while false, even though discretionary activity is otherwise resumed ---
+    $settings->set('research_enabled', 'false');
+    $respond($anthropicResponse(['action_type' => 'research_market', 'action_payload' => ['query' => 'test-phase4 should not run', 'objective_id' => $researchObjectiveId], 'rationale' => 'n/a']));
+    $result = $agent->act($taskType, 'Research this objective.', []);
+    $check($result['status'] === 'rejected', 'research_market is refused while research_enabled is false');
+    $settings->set('research_enabled', 'true');
+
+    // --- 18c. Finding: research expenditure is reserved against the operating budget before the search runs, just like AI inference ---
+    $researchCostAgent = new AgentService(
+        ['default' => $app->container()->get(AnthropicProvider::class)],
+        $proposals,
+        new AgentActionExecutor(
+            $app->container()->get(ContactRepository::class),
+            $app->container()->get(ConversationRepository::class),
+            $app->container()->get(OutboundMessageService::class),
+            $activity,
+            $objectives,
+            $opportunities,
+            $products,
+            $prospects,
+            $evidence,
+            new CommercialResearchService(
+                $app->container()->get(SearchProvider::class),
+                $evidence,
+                $app->container()->get(PageContentFetcher::class),
+                $proposals,
+                $settings,
+                $app->container()->get(LedgerRepository::class),
+                50.0, // a deliberately nonzero per-query cost, to prove it is actually reserved
+            ),
+            $app->container()->get(StripeProductService::class),
+            $settings,
+            dirname(__DIR__) . '/storage/products',
+        ),
+        $settings,
+        $activity,
+        $app->container()->get(LedgerRepository::class),
+    );
+    $settings->set('ai_daily_budget_cents', (string) ($proposals->costTodayCents() + 10)); // enough headroom for the AI call's own few-cent estimate, not enough left over for a 50-cent query
+    $respond($anthropicResponse(['action_type' => 'research_market', 'action_payload' => ['query' => 'test-phase4 should not run either', 'objective_id' => $researchObjectiveId], 'rationale' => 'n/a']));
+    $result = $researchCostAgent->act($taskType, 'Research this objective.', []);
+    $check($result['status'] === 'rejected', 'a research query whose real configured cost would exceed the remaining daily budget is refused before it runs');
+    $settings->set('ai_daily_budget_cents', '100000');
+
+    // --- 19. A prospect's authorization is checked in code, independent of the model's rationale ---
+    $researchOpportunityId = $opportunities->propose($researchObjectiveId, 'test-phase4-objective research-backed opportunity');
+    $opportunities->evaluate($researchOpportunityId, 85, 'Grounded in two fetched demand signals.', 'approved', [(int) $researchRows[0]['id'], (int) $researchRows[1]['id']]);
+
     $respond($anthropicResponse([
         'action_type' => 'discover_prospect',
-        'action_payload' => ['research_evidence_id' => 999999999, 'email' => 'nobody@test-phase4.example', 'channel' => 'email', 'rationale' => 'n/a'],
+        'action_payload' => ['opportunity_id' => $researchOpportunityId, 'research_evidence_id' => 999999999, 'email' => 'nobody@test-phase4.example', 'channel' => 'email', 'rationale' => 'n/a'],
         'rationale' => 'n/a',
     ]));
     $result = $agent->act($taskType, 'Discover a prospect.', []);
     $check($result['status'] === 'rejected', 'discovering a prospect against evidence that does not exist is rejected');
 
+    // --- 19b. Finding: discovery is refused when the opportunity is not approved, regardless of a convincing rationale ---
+    $unapprovedOpportunityId = $opportunities->propose($researchObjectiveId, 'test-phase4-objective not yet approved');
     $respond($anthropicResponse([
         'action_type' => 'discover_prospect',
-        'action_payload' => ['research_evidence_id' => $researchRows[0]['id'], 'email' => 'discovered@test-phase4.example', 'channel' => 'email', 'rationale' => 'Asked about this directly in the evidence.'],
+        'action_payload' => ['opportunity_id' => $unapprovedOpportunityId, 'research_evidence_id' => $researchRows[0]['id'], 'email' => 'unauthorized@test-phase4.example', 'channel' => 'email', 'rationale' => 'This is definitely appropriate, trust me.'],
         'rationale' => 'n/a',
     ]));
     $result = $agent->act($taskType, 'Discover a prospect.', []);
-    $check($result['status'] === 'executed', 'discover_prospect grounded in real evidence is executed');
+    $check($result['status'] === 'rejected', 'discovery is refused against an unapproved opportunity no matter what the rationale claims');
+
+    // --- 19c. Finding: discovery is refused when the source's own retrieved content never actually invites contact, regardless of rationale ---
+    $noInvitationEvidenceId = $evidence->record($researchObjectiveId, 'test-phase4 bland source', 'brave', "http://127.0.0.1:{$searchPort}/no-invitation", 'A bland page', 'Nothing in particular.');
+    $evidence->recordRetrieval($noInvitationEvidenceId, 'fetched', 'Just a plain article page, nothing addressed to a reader in particular.');
+    $respond($anthropicResponse([
+        'action_type' => 'discover_prospect',
+        'action_payload' => ['opportunity_id' => $researchOpportunityId, 'research_evidence_id' => $noInvitationEvidenceId, 'email' => 'unauthorized2@test-phase4.example', 'channel' => 'email', 'rationale' => 'Absolutely establishes why contact is appropriate.'],
+        'rationale' => 'n/a',
+    ]));
+    $result = $agent->act($taskType, 'Discover a prospect.', []);
+    $check($result['status'] === 'rejected', 'discovery is refused when the evidence\'s own retrieved content contains no actual invitation to contact, regardless of the stated rationale');
+
+    $respond($anthropicResponse([
+        'action_type' => 'discover_prospect',
+        'action_payload' => ['opportunity_id' => $researchOpportunityId, 'research_evidence_id' => $researchRows[0]['id'], 'email' => 'discovered@test-phase4.example', 'channel' => 'email', 'rationale' => 'Asked about this directly in the evidence.'],
+        'rationale' => 'n/a',
+    ]));
+    $result = $agent->act($taskType, 'Discover a prospect.', []);
+    $check($result['status'] === 'executed', 'discover_prospect grounded in real, fetched, actually-inviting evidence and an approved opportunity is executed');
     $discoveredProspect = $prospects->findByEmail('discovered@test-phase4.example');
     $check($discoveredProspect !== null && $discoveredProspect['status'] === 'discovered', 'a newly discovered prospect starts in discovered status, not pre-qualified');
+    $check($discoveredProspect['opportunity_id'] === $researchOpportunityId, 'the authorization record on the prospect names the permitted purpose, independent of the rationale text');
+    $check($discoveredProspect['source_url'] === $researchRows[0]['source_url'], 'the authorization record names the real source, copied from the evidence, not retyped');
+    $check(in_array($discoveredProspect['contact_invitation_signal'], ['looking for', 'contact us'], true), 'the authorization record names the actual phrase that justified contact');
 
     // --- 20. A prospect cannot be qualified until it has actually been discovered first ---
     $respond($anthropicResponse(['action_type' => 'qualify_prospect', 'action_payload' => ['prospect_id' => 999999999, 'rationale' => 'n/a'], 'rationale' => 'n/a']));
@@ -615,6 +707,53 @@ try {
     $oldPriceFile = glob($stripeFixtureDir . '/' . $firstPriceId . '.json')[0] ?? null;
     $oldPriceData = $oldPriceFile !== null ? json_decode((string) file_get_contents($oldPriceFile), true, flags: JSON_THROW_ON_ERROR) : null;
     $check($oldPriceData !== null && $oldPriceData['active'] === false, 'the superseded price is deactivated, not left dangling as a second active price');
+
+    // --- 22b. Finding: publication_enabled is an independent activation control, separate from suspend/resume ---
+    $settings->set('publication_enabled', 'false');
+    $respond($anthropicResponse(['action_type' => 'publish_product', 'action_payload' => ['slug' => $productSlug], 'rationale' => 'n/a']));
+    $result = $agent->act($taskType, 'Publish the product.', []);
+    $check($result['status'] === 'rejected', 'publish_product is refused while publication_enabled is false, even while discretionary activity is otherwise resumed');
+    $check($products->find($productSlug)['status'] === 'draft', 'the product stays unpublished while publication is not enabled');
+
+    $settings->set('publication_enabled', 'true');
+    $respond($anthropicResponse(['action_type' => 'publish_product', 'action_payload' => ['slug' => $productSlug], 'rationale' => 'n/a']));
+    $result = $agent->act($taskType, 'Publish the product.', []);
+    $check($result['status'] === 'executed', 'publish_product succeeds once publication_enabled is explicitly true');
+    $check($products->find($productSlug)['status'] === 'published', 'the product is now actually published');
+
+    // --- 22c. Finding: Stripe test mode is enforced for every real Stripe call until live provisioning is separately authorized ---
+    $liveKeyBlocked = false;
+    try {
+        (new StripeGateway([
+            'checkout_enabled' => false, 'stripe_key' => 'sk_live_fakekeyfortest', 'stripe_webhook_secret' => '',
+            'stripe_checkout_origin' => '', 'stripe_mock_url' => '', 'live_authorized' => false,
+        ]))->client();
+    } catch (RuntimeException $error) {
+        $liveKeyBlocked = str_contains($error->getMessage(), 'test mode is enforced');
+    }
+    $check($liveKeyBlocked, 'a live-mode Stripe key is refused until COMMERCE_LIVE_AUTHORIZED is explicitly set');
+
+    $liveKeyAllowed = true;
+    try {
+        (new StripeGateway([
+            'checkout_enabled' => false, 'stripe_key' => 'sk_live_fakekeyfortest', 'stripe_webhook_secret' => '',
+            'stripe_checkout_origin' => '', 'stripe_mock_url' => '', 'live_authorized' => true,
+        ]))->client();
+    } catch (RuntimeException) {
+        $liveKeyAllowed = false;
+    }
+    $check($liveKeyAllowed, 'a live-mode Stripe key is accepted once COMMERCE_LIVE_AUTHORIZED is explicitly set');
+
+    $testKeyAlwaysAllowed = true;
+    try {
+        (new StripeGateway([
+            'checkout_enabled' => false, 'stripe_key' => 'sk_test_fixture', 'stripe_webhook_secret' => '',
+            'stripe_checkout_origin' => '', 'stripe_mock_url' => '', 'live_authorized' => false,
+        ]))->client();
+    } catch (RuntimeException) {
+        $testKeyAlwaysAllowed = false;
+    }
+    $check($testKeyAlwaysAllowed, 'a test-mode Stripe key always works regardless of COMMERCE_LIVE_AUTHORIZED');
 
     // --- 23. Financial controls: a provider call that produces no HTTP response at all stays uncertain, not a guessed zero cost ---
     $deadPort = $findPort(); // nothing is listening here
