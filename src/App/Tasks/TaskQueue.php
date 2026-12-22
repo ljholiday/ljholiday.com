@@ -44,27 +44,45 @@ final class TaskQueue
     }
 
     /**
-     * Claims up to $limit due, pending tasks in the given categories using a compare-and-swap
-     * per row, so this remains correct even if the caller's own serialization lock is ever removed.
+     * Claims up to $limit due, pending tasks in the given categories whose type is one of
+     * $taskTypes, using a compare-and-swap per row, so this remains correct even if the
+     * caller's own serialization lock is ever removed.
+     *
+     * $taskTypes always restricts the claim to types the caller actually has a handler for --
+     * never every type in the category, regardless of caller. Without this, a caller
+     * constructed with only a subset of handlers (every test does this, registering only the
+     * handlers its own scenario needs) could claim a real, unrelated recurring task of some
+     * other type sharing the same database and queue, find it has no handler, and permanently
+     * fail it (Dispatcher::runOne()'s "no handler registered" path never retries) -- breaking
+     * that task's self-perpetuating chain for good, with nothing left to re-enqueue it. Leaving
+     * an unclaimable task type's row untouched, for a later run that does have its handler, is
+     * always correct; claiming and killing it never is.
      *
      * @param list<string> $categories
+     * @param list<string> $taskTypes
      * @return list<array<string, mixed>>
      */
-    public function claimBatch(array $categories, int $limit): array
+    public function claimBatch(array $categories, array $taskTypes, int $limit): array
     {
-        if ($categories === []) {
+        if ($categories === [] || $taskTypes === []) {
             return [];
         }
 
-        $placeholders = implode(',', array_fill(0, count($categories), '?'));
+        $categoryPlaceholders = implode(',', array_fill(0, count($categories), '?'));
+        $typePlaceholders = implode(',', array_fill(0, count($taskTypes), '?'));
         $candidates = $this->db->prepare(
             "SELECT id FROM tasks WHERE status = 'pending' AND run_at <= NOW()
-             AND category IN ({$placeholders}) ORDER BY run_at LIMIT ?",
+             AND category IN ({$categoryPlaceholders}) AND task_type IN ({$typePlaceholders})
+             ORDER BY run_at LIMIT ?",
         );
-        foreach ($categories as $index => $category) {
-            $candidates->bindValue($index + 1, $category);
+        $position = 1;
+        foreach ($categories as $category) {
+            $candidates->bindValue($position++, $category);
         }
-        $candidates->bindValue(count($categories) + 1, $limit, PDO::PARAM_INT);
+        foreach ($taskTypes as $taskType) {
+            $candidates->bindValue($position++, $taskType);
+        }
+        $candidates->bindValue($position, $limit, PDO::PARAM_INT);
         $candidates->execute();
 
         $claim = $this->db->prepare("UPDATE tasks SET status = 'running', locked_at = NOW() WHERE id = ? AND status = 'pending'");

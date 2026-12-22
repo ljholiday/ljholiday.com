@@ -148,12 +148,17 @@ try {
     $check($okHandler->calls === 1, 'the matching handler is invoked exactly once');
     $check($myTasks('done') !== [] && $myTasks('done')[0]['task_type'] === $taskOkType, 'a completed task is marked done');
 
-    // A task with no registered handler must fail immediately and surface for owner attention.
-    $failedTaskId = $queue->enqueue($taskFailType, [], 'fulfillment');
+    // A task of a type this dispatcher has no handler for is left pending, never claimed and
+    // destroyed -- the only safe behavior on a queue many different partial-handler callers
+    // share (every test, like this one, registers a narrower handler set than bin/console
+    // queue:work's real, complete one; claiming and failing a type you personally don't handle
+    // would destroy another caller's real, unrelated recurring task the moment it happened to
+    // land in the same batch -- see TaskQueue::claimBatch()).
+    $unknownTaskId = $queue->enqueue($taskFailType, [], 'fulfillment');
     $dispatcher->run();
-    $check($myTasks('failed') !== [], 'a task with no handler fails rather than retrying forever');
-    $attention = array_filter($activity->pendingOwnerAttention(), static fn (array $e) => (int) $e['subject_id'] === $failedTaskId);
-    $check($attention !== [], 'a permanently failed task is flagged for owner attention');
+    $stillPending = current(array_filter($myTasks('pending'), static fn (array $t) => (int) $t['id'] === $unknownTaskId));
+    $check($stillPending !== false, 'a task of an unhandled type is left pending, not claimed and failed');
+    $pdo->prepare('DELETE FROM tasks WHERE id = ?')->execute([$unknownTaskId]);
 
     // Suspension holds discretionary work but must not block fulfillment of existing obligations.
     $settings->suspend();

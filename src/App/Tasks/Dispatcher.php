@@ -15,7 +15,16 @@ use Throwable;
  */
 final class Dispatcher
 {
-    private const LOCK_NAME = 'ljholiday:dispatcher';
+    /**
+     * Public so a local test (tests/support.php's acquireSharedTestLock()) can hold this exact
+     * lock for its whole critical section, not a separately-named one: operational_settings and
+     * tasks are shared, global state, and the only thing that actually keeps an ordinary local
+     * worker (a developer's own `queue:work`, or production cron) from acting on a test's
+     * temporarily-enabled settings or claiming its pending tasks is contending on this same
+     * lock, from a different connection, exactly as two ordinary dispatcher runs already do.
+     */
+    public const LOCK_NAME = 'ljholiday:dispatcher';
+
     private const BATCH_LIMIT = 25;
     private const STALE_MINUTES = 10;
 
@@ -32,6 +41,19 @@ final class Dispatcher
     /** @return array{ran: int, failed: int, skipped_suspended: bool} */
     public function run(): array
     {
+        // A test that already holds this lock on this exact connection (acquireSharedTestLock())
+        // is itself the outer critical section; GET_LOCK is not reference-counted, so acquiring
+        // and releasing it again here would let a second, unrelated process in between this
+        // call and the test's next one. Detect that case by comparing the lock's holder to this
+        // connection's own id, and simply run without touching the lock at all.
+        $holderStatement = $this->db->prepare('SELECT IS_USED_LOCK(?)');
+        $holderStatement->execute([self::LOCK_NAME]);
+        $holder = $holderStatement->fetchColumn();
+        $connectionId = (int) $this->db->query('SELECT CONNECTION_ID()')->fetchColumn();
+        if ($holder !== false && $holder !== null && (int) $holder === $connectionId) {
+            return $this->runLocked();
+        }
+
         $lock = $this->db->prepare('SELECT GET_LOCK(?, 0)');
         $lock->execute([self::LOCK_NAME]);
         if ((int) $lock->fetchColumn() !== 1) {
@@ -39,27 +61,33 @@ final class Dispatcher
         }
 
         try {
-            $this->queue->reclaimStale(self::STALE_MINUTES);
-
-            $suspended = $this->settings->isSuspended();
-            $categories = $suspended ? ['fulfillment'] : TaskQueue::CATEGORIES;
-            $tasks = $this->queue->claimBatch($categories, self::BATCH_LIMIT);
-
-            $ran = 0;
-            $failed = 0;
-            foreach ($tasks as $task) {
-                if ($this->runOne($task)) {
-                    $ran++;
-                } else {
-                    $failed++;
-                }
-            }
-
-            return ['ran' => $ran, 'failed' => $failed, 'skipped_suspended' => $suspended];
+            return $this->runLocked();
         } finally {
             $release = $this->db->prepare('SELECT RELEASE_LOCK(?)');
             $release->execute([self::LOCK_NAME]);
         }
+    }
+
+    /** @return array{ran: int, failed: int, skipped_suspended: bool} */
+    private function runLocked(): array
+    {
+        $this->queue->reclaimStale(self::STALE_MINUTES);
+
+        $suspended = $this->settings->isSuspended();
+        $categories = $suspended ? ['fulfillment'] : TaskQueue::CATEGORIES;
+        $tasks = $this->queue->claimBatch($categories, array_keys($this->handlers), self::BATCH_LIMIT);
+
+        $ran = 0;
+        $failed = 0;
+        foreach ($tasks as $task) {
+            if ($this->runOne($task)) {
+                $ran++;
+            } else {
+                $failed++;
+            }
+        }
+
+        return ['ran' => $ran, 'failed' => $failed, 'skipped_suspended' => $suspended];
     }
 
     /** @param array<string, mixed> $task */
