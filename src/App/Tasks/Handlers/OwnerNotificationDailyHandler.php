@@ -20,6 +20,9 @@ final class OwnerNotificationDailyHandler implements TaskHandler
 {
     private const NEXT_RUN_DELAY_SECONDS = 24 * 3600;
 
+    /** The id of the next-run task the most recent handle() call enqueued, for a caller that needs to identify it precisely rather than by when it appeared. */
+    private ?int $lastEnqueuedTaskId = null;
+
     public function __construct(
         private readonly OwnerNotificationService $notifications,
         private readonly TaskQueue $queue,
@@ -32,6 +35,11 @@ final class OwnerNotificationDailyHandler implements TaskHandler
     public function type(): string
     {
         return 'owner_notification.daily';
+    }
+
+    public function lastEnqueuedTaskId(): ?int
+    {
+        return $this->lastEnqueuedTaskId;
     }
 
     /** @param array<string, mixed> $payload */
@@ -77,6 +85,6 @@ final class OwnerNotificationDailyHandler implements TaskHandler
 
         $this->notifications->send('Financial and operational summary', implode("\n", $lines));
 
-        $this->queue->enqueue($this->type(), [], 'fulfillment', gmdate('Y-m-d H:i:s', time() + self::NEXT_RUN_DELAY_SECONDS));
+        $this->lastEnqueuedTaskId = $this->queue->enqueue($this->type(), [], 'fulfillment', gmdate('Y-m-d H:i:s', time() + self::NEXT_RUN_DELAY_SECONDS));
     }
 }

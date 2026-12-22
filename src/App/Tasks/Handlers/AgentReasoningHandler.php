@@ -40,6 +40,20 @@ final class AgentReasoningHandler implements TaskHandler
 
     private const NEXT_RUN_DELAY_SECONDS = 1800;
 
+    /**
+     * The id of the owner_notification.immediate task the most recent handle() call actually
+     * enqueued for each condition, or null if that call did not enqueue one (nothing due,
+     * dedup-suppressed, or the other condition fired instead) -- reset at the start of every
+     * call. Read by a caller that needs to identify precisely which task row a given call
+     * created, never by when it happened to appear, or by content a genuinely separate real
+     * occurrence of the same condition could equally produce, which an id can never collide
+     * with. Kept separate per condition rather than one merged list so a caller proving both
+     * fire independently in the same cycle can tell them apart without relying on count alone.
+     */
+    private ?int $lastCapitalDepletedNotificationTaskId = null;
+
+    private ?int $lastProviderUnavailableNotificationTaskId = null;
+
     public function __construct(
         private readonly ObjectiveRepository $objectives,
         private readonly OpportunityRepository $opportunities,
@@ -61,8 +75,21 @@ final class AgentReasoningHandler implements TaskHandler
         return 'agent.reason';
     }
 
+    public function lastCapitalDepletedNotificationTaskId(): ?int
+    {
+        return $this->lastCapitalDepletedNotificationTaskId;
+    }
+
+    public function lastProviderUnavailableNotificationTaskId(): ?int
+    {
+        return $this->lastProviderUnavailableNotificationTaskId;
+    }
+
     public function handle(array $payload): void
     {
+        $this->lastCapitalDepletedNotificationTaskId = null;
+        $this->lastProviderUnavailableNotificationTaskId = null;
+
         // Checked once per cycle, independent of whether any objective is even due and
         // independent of whether a provider can be resolved at all: this is the same sum
         // reserve() checks against the total-capital ceiling, but without estimating any call's
@@ -136,12 +163,13 @@ final class AgentReasoningHandler implements TaskHandler
         }
 
         $this->settings->set('capital_depleted_notified_for', (string) $currentCeiling);
-        $this->activity->record(
+        $taskId = $this->activity->record(
             category: 'system',
             summary: "Operating capital is depleted at the current ceiling of {$currentCeiling} cents.",
             level: 'error',
             requiresOwnerAttention: true,
         );
+        $this->lastCapitalDepletedNotificationTaskId = $taskId;
     }
 
     /**
@@ -178,12 +206,13 @@ final class AgentReasoningHandler implements TaskHandler
         }
 
         $this->settings->set('provider_unavailable_notified', '1');
-        $this->activity->record(
+        $taskId = $this->activity->record(
             category: 'system',
             summary: 'No AI reasoning provider is configured for the frontier tier; scheduled reasoning cannot proceed.',
             level: 'error',
             requiresOwnerAttention: true,
         );
+        $this->lastProviderUnavailableNotificationTaskId = $taskId;
     }
 
     private function clearProviderUnavailableNotice(): void
