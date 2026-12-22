@@ -71,14 +71,35 @@ return [
             'mailbox' => $env('IMAP_MAILBOX', 'INBOX'),
         ],
     ],
-    'agent' => [
-        'ai_api_key' => $env('AI_API_KEY', ''),
-        // Loopback-only, for tests/agent.php. Leave blank in production.
-        'ai_api_base' => $env('AI_API_BASE', 'https://api.anthropic.com'),
-        'ai_model' => $env('AI_MODEL', ''),
-        'ai_max_tokens' => (int) $env('AI_MAX_TOKENS', '1024'),
-        'ai_input_price_cents_per_1k' => (float) $env('AI_INPUT_PRICE_CENTS_PER_1K', '0'),
-        'ai_output_price_cents_per_1k' => (float) $env('AI_OUTPUT_PRICE_CENTS_PER_1K', '0'),
+    // Reasoning model configuration, following mind.elonn.com's tier architecture (no runtime
+    // dependency on it -- ModelRouter/ModelTier are LJHoliday's own independent implementation
+    // of the same pattern). Three tiers -- frontier, cheap, in_house -- each independently
+    // configure their own provider, model, availability and per-million token pricing;
+    // provider credentials (below) are shared across tiers. Only frontier is enabled by
+    // default. Frontier falls back to the legacy AI_API_KEY / AI_MODEL / AI_MAX_TOKENS /
+    // AI_INPUT_PRICE_CENTS_PER_1K / AI_OUTPUT_PRICE_CENTS_PER_1K keys when its own
+    // MODEL_FRONTIER_* keys are unset, so an existing deployment's configuration keeps
+    // working unchanged.
+    'model' => [
+        'timeout_seconds' => (int) $env('MODEL_TIMEOUT_SECONDS', '30'),
+        'output_tokens' => (int) $env('MODEL_OUTPUT_TOKENS', $env('AI_MAX_TOKENS', '1024')),
+        'anthropic' => [
+            'api_key' => $env('ANTHROPIC_API_KEY', $env('AI_API_KEY', '')),
+            // Loopback-only, for tests/agent.php. Leave as the real API origin in production.
+            'base_url' => $env('ANTHROPIC_API_BASE', $env('AI_API_BASE', 'https://api.anthropic.com')),
+        ],
+        'openai' => [
+            'api_key' => $env('OPENAI_API_KEY', ''),
+            'base_url' => $env('OPENAI_API_BASE', 'https://api.openai.com'),
+        ],
+        'ollama' => [
+            'url' => rtrim((string) $env('OLLAMA_URL', 'http://127.0.0.1:11434'), '/'),
+        ],
+        'tiers' => [
+            'frontier' => ljholiday_model_tier_config('FRONTIER', true),
+            'cheap' => ljholiday_model_tier_config('CHEAP', false),
+            'in_house' => ljholiday_model_tier_config('IN_HOUSE', false),
+        ],
     ],
     // Commercial research: provider-independent -- BraveSearchProvider is one implementation
     // of the SearchProvider interface, against Brave's own documented Web Search API shape.
@@ -100,3 +121,70 @@ return [
         'allow_private_hosts' => $boolean('PAGE_FETCHER_ALLOW_PRIVATE_HOSTS', false),
     ],
 ];
+
+/**
+ * One reasoning tier's configuration: MODEL_{TIER}_ENABLED / _PROVIDER / _NAME /
+ * _INPUT_PRICE_PER_MILLION / _CACHED_INPUT_PRICE_PER_MILLION / _OUTPUT_PRICE_PER_MILLION.
+ * Frontier alone falls back to the legacy single-model keys this application used before
+ * tiers existed, so an already-configured deployment keeps working unchanged.
+ *
+ * @return array{enabled: bool, provider: string, name: string, input_price_per_million: float,
+ *     cached_input_price_per_million: ?float, output_price_per_million: float}
+ */
+function ljholiday_model_tier_config(string $tier, bool $enabledDefault): array
+{
+    $prefix = 'MODEL_' . $tier . '_';
+    $isFrontier = $tier === 'FRONTIER';
+
+    $providerFallback = $isFrontier ? 'anthropic' : '';
+    $nameFallback = $isFrontier ? ljholiday_config_env('AI_MODEL', '') : '';
+    $legacyInputPrice = $isFrontier ? ljholiday_legacy_price_per_million('AI_INPUT_PRICE_CENTS_PER_1K') : null;
+    $legacyOutputPrice = $isFrontier ? ljholiday_legacy_price_per_million('AI_OUTPUT_PRICE_CENTS_PER_1K') : null;
+
+    return [
+        'enabled' => ljholiday_config_bool($prefix . 'ENABLED', $enabledDefault),
+        'provider' => strtolower(ljholiday_config_env($prefix . 'PROVIDER', $providerFallback)),
+        'name' => ljholiday_config_env($prefix . 'NAME', $nameFallback),
+        'input_price_per_million' => ljholiday_price_config($prefix . 'INPUT_PRICE_PER_MILLION') ?? $legacyInputPrice ?? 0.0,
+        'cached_input_price_per_million' => ljholiday_price_config($prefix . 'CACHED_INPUT_PRICE_PER_MILLION'),
+        'output_price_per_million' => ljholiday_price_config($prefix . 'OUTPUT_PRICE_PER_MILLION') ?? $legacyOutputPrice ?? 0.0,
+    ];
+}
+
+/**
+ * A price in USD per 1,000,000 tokens. Deployment-specific, so nothing is committed: an unset
+ * or non-numeric value is null, leaving the tier's own legacy fallback (frontier) or the
+ * fail-closed default of 0 (cheap, in_house) to apply.
+ */
+function ljholiday_price_config(string $key): ?float
+{
+    $value = ljholiday_config_env($key, '');
+
+    return $value !== '' && is_numeric($value) ? (float) $value : null;
+}
+
+/**
+ * The legacy AI_INPUT_PRICE_CENTS_PER_1K / AI_OUTPUT_PRICE_CENTS_PER_1K keys, converted from
+ * cents-per-1,000-tokens to USD-per-1,000,000-tokens (see ModelPricing::fromLegacyCentsPer1k),
+ * so an existing deployment's frontier pricing keeps producing the exact same cost it always
+ * has. Null (not 0) when unset, so it never overrides a genuinely configured per-million price
+ * with a false "free" value.
+ */
+function ljholiday_legacy_price_per_million(string $legacyKey): ?float
+{
+    $value = ljholiday_config_env($legacyKey, '');
+
+    return $value !== '' && is_numeric($value) ? \LjHoliday\App\Agent\ModelPricing::fromLegacyCentsPer1k((float) $value) : null;
+}
+
+function ljholiday_config_env(string $key, string $default): string
+{
+    $value = $_ENV[$key] ?? $_SERVER[$key] ?? $default;
+
+    return is_string($value) ? $value : $default;
+}
+
+function ljholiday_config_bool(string $key, bool $default): bool
+{
+    return filter_var(ljholiday_config_env($key, $default ? 'true' : 'false'), FILTER_VALIDATE_BOOL);
+}

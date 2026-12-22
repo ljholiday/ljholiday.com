@@ -1,0 +1,139 @@
+<?php
+
+declare(strict_types=1);
+
+namespace LjHoliday\App\Agent;
+
+use RuntimeException;
+
+/**
+ * Calls an OpenAI Responses-compatible endpoint and requires its reply to be exactly the
+ * proposal contract as JSON -- nothing else is ever trusted as an action. Same transport shape
+ * as mind.elonn.com's OpenAiReasoningClient (architectural reference only, no runtime
+ * dependency on it); the contract this asks for and validates is LJHoliday's own.
+ */
+final class OpenAiProvider implements AiProvider
+{
+    /** Same conservative ratio AnthropicProvider uses; see its own docblock for why. */
+    private const CHARS_PER_TOKEN_ESTIMATE = 2;
+
+    private readonly ModelPricing $pricing;
+
+    /** @param array{api_key: string, base_url: string, model: string, max_tokens: int, timeout_seconds: int, input_price_per_million: float, cached_input_price_per_million: ?float, output_price_per_million: float} $config */
+    public function __construct(private readonly array $config)
+    {
+        $this->pricing = new ModelPricing(
+            (float) $config['input_price_per_million'],
+            $config['cached_input_price_per_million'] !== null ? (float) $config['cached_input_price_per_million'] : null,
+            (float) $config['output_price_per_million'],
+        );
+    }
+
+    public function name(): string
+    {
+        return 'openai';
+    }
+
+    public function estimateMaxCostCents(string $prompt, array $context): float
+    {
+        $this->pricing->assertValid('OpenAI');
+
+        $estimatedInputTokens = (int) ceil(strlen($this->requestBody($prompt, $context)) / self::CHARS_PER_TOKEN_ESTIMATE);
+        $maxOutputTokens = (int) $this->config['max_tokens'];
+
+        return $this->pricing->costCents($estimatedInputTokens, 0, $maxOutputTokens);
+    }
+
+    public function propose(string $taskType, string $prompt, array $context): array
+    {
+        if ($this->config['api_key'] === '') {
+            throw new RuntimeException('OpenAI is not configured: set OPENAI_API_KEY.');
+        }
+        $this->pricing->assertValid('OpenAI');
+
+        $body = $this->requestBody($prompt, $context);
+
+        $curl = curl_init(rtrim($this->config['base_url'], '/') . '/v1/responses');
+        curl_setopt_array($curl, [
+            CURLOPT_POST => true,
+            CURLOPT_POSTFIELDS => $body,
+            CURLOPT_HTTPHEADER => [
+                'content-type: application/json',
+                'authorization: Bearer ' . $this->config['api_key'],
+            ],
+            CURLOPT_RETURNTRANSFER => true,
+            CURLOPT_CONNECTTIMEOUT => 10,
+            CURLOPT_TIMEOUT => (int) $this->config['timeout_seconds'],
+        ]);
+        $raw = curl_exec($curl);
+        $status = curl_getinfo($curl, CURLINFO_HTTP_CODE);
+        $error = curl_error($curl);
+        curl_close($curl);
+
+        if ($raw === false) {
+            throw new AiProviderUncertainException("OpenAI request produced no response: {$error}");
+        }
+        if ($status !== 200) {
+            throw new RuntimeException("OpenAI request failed (HTTP {$status}).");
+        }
+
+        $response = json_decode($raw, true, flags: JSON_THROW_ON_ERROR);
+
+        $usage = is_array($response['usage'] ?? null) ? $response['usage'] : [];
+        $inputTokens = (int) ($usage['input_tokens'] ?? 0);
+        $outputTokens = (int) ($usage['output_tokens'] ?? 0);
+        $cachedInputTokens = (int) ($usage['input_tokens_details']['cached_tokens'] ?? 0);
+        $costCents = $this->pricing->costCents($inputTokens, $cachedInputTokens, $outputTokens);
+
+        $text = $this->outputText($response);
+        if ($text === null) {
+            throw new AiProviderException('OpenAI response had no text content.', $costCents);
+        }
+
+        $proposal = ProposalContract::parse($text, $costCents);
+
+        return [
+            'action_type' => $proposal['action_type'],
+            'action_payload' => $proposal['action_payload'],
+            'rationale' => $proposal['rationale'],
+            'model' => (string) ($response['model'] ?? $this->config['model']),
+            'prompt_tokens' => $inputTokens,
+            'completion_tokens' => $outputTokens,
+            'cost_cents' => $costCents,
+        ];
+    }
+
+    /** @param array<string, mixed> $context */
+    private function requestBody(string $prompt, array $context): string
+    {
+        return json_encode([
+            'model' => $this->config['model'],
+            'input' => [
+                ['role' => 'system', 'content' => ProposalContract::systemPrompt()],
+                ['role' => 'user', 'content' => $prompt . "\n\nContext:\n" . json_encode($context, JSON_THROW_ON_ERROR)],
+            ],
+            'max_output_tokens' => $this->config['max_tokens'],
+        ], JSON_THROW_ON_ERROR);
+    }
+
+    /** @param array<string, mixed> $response */
+    private function outputText(array $response): ?string
+    {
+        if (is_string($response['output_text'] ?? null) && trim($response['output_text']) !== '') {
+            return trim($response['output_text']);
+        }
+
+        foreach ((array) ($response['output'] ?? []) as $item) {
+            if (!is_array($item)) {
+                continue;
+            }
+            foreach ((array) ($item['content'] ?? []) as $content) {
+                if (is_array($content) && is_string($content['text'] ?? null) && trim($content['text']) !== '') {
+                    return trim($content['text']);
+                }
+            }
+        }
+
+        return null;
+    }
+}

@@ -6,9 +6,10 @@ use Dotenv\Dotenv;
 use LjHoliday\App\Agent\AgentActionExecutor;
 use LjHoliday\App\Agent\AgentProposalRepository;
 use LjHoliday\App\Agent\AgentService;
-use LjHoliday\App\Agent\AnthropicProvider;
 use LjHoliday\App\Agent\BraveSearchProvider;
 use LjHoliday\App\Agent\CommercialResearchService;
+use LjHoliday\App\Agent\ModelRouter;
+use LjHoliday\App\Agent\ModelTier;
 use LjHoliday\App\Agent\ObjectiveRepository;
 use LjHoliday\App\Agent\OpportunityRepository;
 use LjHoliday\App\Agent\PageContentFetcher;
@@ -89,7 +90,7 @@ $app->container()->bind(IngestMailHandler::class, static function (Container $c)
     );
 });
 
-$app->container()->singleton(AnthropicProvider::class, new AnthropicProvider($config['agent']));
+$app->container()->singleton(ModelRouter::class, new ModelRouter($config['model']));
 $app->container()->singleton(SearchProvider::class, new BraveSearchProvider($config['research']));
 $app->container()->bind(AgentActionExecutor::class, static function (Container $c) use ($config): AgentActionExecutor {
     return new AgentActionExecutor(
@@ -110,7 +111,7 @@ $app->container()->bind(AgentActionExecutor::class, static function (Container $
 });
 $app->container()->bind(AgentService::class, static function (Container $c): AgentService {
     return new AgentService(
-        ['default' => $c->get(AnthropicProvider::class)],
+        $c->get(ModelRouter::class),
         $c->get(AgentProposalRepository::class),
         $c->get(AgentActionExecutor::class),
         $c->get(OperationalSettings::class),

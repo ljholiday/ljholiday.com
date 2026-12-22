@@ -16,12 +16,17 @@ use Throwable;
  * anything executes. The provider never executes anything itself, and never chooses who an
  * action's output is sent to -- $context is supplied by the calling code, not the model, and
  * is what the executor trusts for any recipient-identifying field.
+ *
+ * The provider itself is resolved per call from ModelRouter, by tier (frontier by default) --
+ * business logic here never references a provider or model name directly. A tier that falls
+ * back to another (or to UnavailableAiProvider) only changes which AiProvider instance is
+ * used; the estimate-then-reserve-then-call sequence below runs identically either way, so
+ * fallback can never bypass either budget ceiling.
  */
 final class AgentService
 {
-    /** @param array<string, AiProvider> $providers keyed by task_type, with a 'default' fallback */
     public function __construct(
-        private readonly array $providers,
+        private readonly ModelRouter $router,
         private readonly AgentProposalRepository $proposals,
         private readonly AgentActionExecutor $executor,
         private readonly OperationalSettings $settings,
@@ -39,16 +44,13 @@ final class AgentService
      * @param array<string, mixed> $context caller-supplied and trusted; shown to the model for
      *     reference, but also the sole source the executor uses for any recipient field
      */
-    public function act(string $taskType, string $prompt, array $context): array
+    public function act(string $taskType, string $prompt, array $context, ModelTier $tier = ModelTier::Frontier): array
     {
         if ($this->settings->isSuspended()) {
             throw new DomainException('The owner has suspended discretionary activity.');
         }
 
-        $provider = $this->providers[$taskType] ?? $this->providers['default'] ?? null;
-        if ($provider === null) {
-            throw new DomainException("No AI provider configured for task type: {$taskType}");
-        }
+        $provider = $this->router->clientFor($tier);
 
         $estimatedMaxCostCents = $provider->estimateMaxCostCents($prompt, $context);
 

@@ -114,6 +114,8 @@ use LjHoliday\App\Agent\AgentService;
 use LjHoliday\App\Agent\AiProviderUncertainException;
 use LjHoliday\App\Agent\AnthropicProvider;
 use LjHoliday\App\Agent\CommercialResearchService;
+use LjHoliday\App\Agent\ModelRouter;
+use LjHoliday\App\Agent\ModelTier;
 use LjHoliday\App\Agent\ObjectiveRepository;
 use LjHoliday\App\Agent\OpportunityRepository;
 use LjHoliday\App\Agent\PageContentFetcher;
@@ -318,9 +320,9 @@ try {
 
     // --- 6. Finding: fail closed when pricing is not configured, before any HTTP call ---
     $unpriced = new AnthropicProvider([
-        'ai_api_key' => 'sk-ant-fixture', 'ai_api_base' => "http://127.0.0.1:{$port}",
-        'ai_model' => 'claude-test-fixture', 'ai_max_tokens' => 128,
-        'ai_input_price_cents_per_1k' => 0.0, 'ai_output_price_cents_per_1k' => 2.0,
+        'api_key' => 'sk-ant-fixture', 'base_url' => "http://127.0.0.1:{$port}",
+        'model' => 'claude-test-fixture', 'max_tokens' => 128,
+        'input_price_per_million' => 0.0, 'cached_input_price_per_million' => null, 'output_price_per_million' => 20.0,
     ]);
     $failedClosed = false;
     try {
@@ -451,7 +453,7 @@ try {
     $check((float) $failedProposal['cost_cents'] > 0, 'a malformed reply\'s real reported usage is still charged, since Anthropic still billed it');
 
     // --- 14. Finding: two concurrent calls can never together overspend the reservation ceiling ---
-    $provider = $app->container()->get(AnthropicProvider::class);
+    $provider = $app->container()->get(ModelRouter::class)->clientFor(ModelTier::Frontier);
     $estimate = $provider->estimateMaxCostCents('Draft a reply.', []);
     // Headroom is on top of whatever today's budget has already committed from the steps above.
     $settings->set('ai_daily_budget_cents', (string) ($proposals->costTodayCents() + $estimate * 1.5));
@@ -572,7 +574,7 @@ try {
 
     // --- 18c. Finding: research expenditure is reserved against the operating budget before the search runs, just like AI inference ---
     $researchCostAgent = new AgentService(
-        ['default' => $app->container()->get(AnthropicProvider::class)],
+        $app->container()->get(ModelRouter::class),
         $proposals,
         new AgentActionExecutor(
             $app->container()->get(ContactRepository::class),
@@ -783,13 +785,24 @@ try {
 
     // --- 23. Financial controls: a provider call that produces no HTTP response at all stays uncertain, not a guessed zero cost ---
     $deadPort = $findPort(); // nothing is listening here
-    $deadProvider = new AnthropicProvider([
-        'ai_api_key' => 'sk-ant-fixture', 'ai_api_base' => "http://127.0.0.1:{$deadPort}",
-        'ai_model' => 'claude-test-fixture', 'ai_max_tokens' => 128,
-        'ai_input_price_cents_per_1k' => 1.0, 'ai_output_price_cents_per_1k' => 2.0,
+    $deadRouter = new ModelRouter([
+        'timeout_seconds' => 30,
+        'output_tokens' => 128,
+        'anthropic' => ['api_key' => 'sk-ant-fixture', 'base_url' => "http://127.0.0.1:{$deadPort}"],
+        'openai' => ['api_key' => '', 'base_url' => 'https://api.openai.com'],
+        'ollama' => ['url' => 'http://127.0.0.1:11434'],
+        'tiers' => [
+            'frontier' => [
+                'enabled' => true, 'provider' => 'anthropic', 'name' => 'claude-test-fixture',
+                'input_price_per_million' => 10.0, 'cached_input_price_per_million' => null, 'output_price_per_million' => 20.0,
+            ],
+            'cheap' => ['enabled' => false, 'provider' => '', 'name' => '', 'input_price_per_million' => 0.0, 'cached_input_price_per_million' => null, 'output_price_per_million' => 0.0],
+            'in_house' => ['enabled' => false, 'provider' => '', 'name' => '', 'input_price_per_million' => 0.0, 'cached_input_price_per_million' => null, 'output_price_per_million' => 0.0],
+        ],
     ]);
+    $deadProvider = $deadRouter->clientFor(ModelTier::Frontier);
     $uncertainAgent = new AgentService(
-        ['default' => $deadProvider],
+        $deadRouter,
         $proposals,
         $app->container()->get(AgentActionExecutor::class),
         $settings,

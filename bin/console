@@ -6,6 +6,8 @@ declare(strict_types=1);
 use LjHoliday\App\Agent\AgentProposalRepository;
 use LjHoliday\App\Agent\AgentService;
 use LjHoliday\App\Agent\CommercialResearchService;
+use LjHoliday\App\Agent\ModelRouter;
+use LjHoliday\App\Agent\ModelTier;
 use LjHoliday\App\Agent\ObjectiveRepository;
 use LjHoliday\App\Agent\OpportunityRepository;
 use LjHoliday\App\Agent\ProspectRepository;
@@ -524,11 +526,13 @@ $commands = [
 
         $dailyBudgetCents = (float) $app->container()->get(OperationalSettings::class)->get('ai_daily_budget_cents', '0');
         if ($dailyBudgetCents > 0) {
-            if ($app->config('agent.ai_api_key') === '' || $app->config('agent.ai_model') === '') {
-                $failures[] = 'An AI spending budget is set but AI_API_KEY or AI_MODEL is not configured.';
-            }
-            if ((float) $app->config('agent.ai_input_price_cents_per_1k') <= 0 || (float) $app->config('agent.ai_output_price_cents_per_1k') <= 0) {
-                $failures[] = 'An AI spending budget is set but AI_INPUT_PRICE_CENTS_PER_1K or AI_OUTPUT_PRICE_CENTS_PER_1K is not a positive price; paid inference fails closed until both are set.';
+            // A pure local check -- no network call -- against whichever tier/provider the
+            // frontier reasoning actually resolves to, legacy single-model configuration or
+            // the new per-tier one alike.
+            try {
+                $app->container()->get(ModelRouter::class)->clientFor(ModelTier::Frontier)->estimateMaxCostCents('preflight check', []);
+            } catch (Throwable $error) {
+                $failures[] = 'An AI spending budget is set but the frontier reasoning tier is not usable: ' . $error->getMessage();
             }
         }
 
