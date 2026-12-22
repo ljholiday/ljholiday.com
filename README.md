@@ -19,8 +19,11 @@ composer test:commerce
 composer test:communications
 composer test:agent
 composer test:shelfpress
-composer test:e2e
 ```
+
+`composer test:e2e` needs its own, separate `test_ljholiday` database (never
+the real `ljholiday` one) — see the one-time setup documented at the top of
+`tests/e2e.php`.
 
 The web document root must be `public/`. Application routes live in `routes/web.php`.
 
@@ -38,7 +41,8 @@ The web document root must be `public/`. Application routes live in `routes/web.
 - `config/config.php` is the only code that reads deployment environment values.
 - `templates/` contains server-rendered views.
 - `migrations/` holds numbered, checksummed SQL files applied by `bin/console migrate:up`.
-- `docs/architecture.md` is the six-phase LJHoliday business architecture and provisioning checklist.
+- `docs/architecture.md` is the seven-phase LJHoliday business architecture and provisioning checklist.
+- `docs/deployment.md` is the production deployment procedure: configuration template, preflight, migration/backup, deploy/rollback, cron, suspended-state verification, the independent activation controls, and the consolidated owner provisioning checklist.
 
 ## Business infrastructure (Phase 1)
 
@@ -58,6 +62,10 @@ persistent task queue, all in the `ljholiday` MariaDB database.
 - `bin/console activity:attention` — decisions and failures awaiting the owner.
 - `bin/console preflight` — verifies PHP, the database schema and configuration
   before relying on an environment.
+- `bin/console verify:suspended` — confirms every discretionary and
+  external-activity control (suspension, AI budget, research, publication,
+  correspondence, checkout, live-commerce authorization) is actually off;
+  fails if even one is left on. See `docs/deployment.md`.
 
 ## Commerce (Phase 2)
 
@@ -173,16 +181,30 @@ own `$context` — the model drafts content, never picks who it goes to.
   is the one concrete implementation (configurable `SEARCH_API_KEY` /
   `SEARCH_API_BASE`), mirroring the `AiProvider`/`AnthropicProvider` pattern
   so no business logic names a specific provider. `CommercialResearchService`
-  runs a real search and persists every result as `research_evidence`
-  (query, provider, source URL, title, snippet) — evidence only, never a
-  manufactured demand score.
+  runs a real search, then actually retrieves each result's own source page
+  (`PageContentFetcher`) and persists both as `research_evidence` (query,
+  provider, source URL, title, snippet, `retrieval_status`,
+  `retrieved_excerpt`) — evidence only, never a manufactured demand score.
+  It refuses to run at all unless `research_enabled` is true, and reserves
+  `SEARCH_COST_CENTS_PER_QUERY` against the same operating budget AI
+  inference draws from, before the search provider is ever called — for
+  both the agent's own `research_market` action and the owner's manual
+  `research:run`.
+- `evaluate_opportunity`'s approval path requires a non-empty `evidence_ids`
+  payload naming evidence that actually exists, was actually retrieved, and
+  belongs to the same objective — `opportunities.evidence_ids` records
+  exactly which evidence backed the decision.
 - `ProspectRepository` holds one row per email **globally** (`prospects.email`
   is unique across the whole business, not per product), so acquisition
   history is coordinated across products structurally: rediscovering an
   email already on file resolves to the same prospect and never regresses
-  its status, and a contacted prospect can never be targeted again. A
-  prospect can only be discovered grounded in real evidence already on file,
-  qualified by the model, and reached through `outreach` only once qualified
+  its status, and a contacted prospect can never be targeted again.
+  `discover_prospect` requires an `opportunity_id` and independently
+  verifies, in code — never trusting the model's stated rationale — that
+  the opportunity is approved, that the cited evidence is retrieved and
+  belongs to the same objective, and that the evidence's own retrieved
+  content actually contains a literal contact-invitation phrase.
+  `outreach` runs only once a prospect's own status is already `qualified`
   — enforced in `AgentActionExecutor`, not merely advisory.
 - `bin/console research:run QUERY [OBJECTIVE_ID]`, `prospects:list [STATUS]`.
 
@@ -200,6 +222,11 @@ own `$context` — the model drafts content, never picks who it goes to.
   amount/currency reuses the existing price; a changed amount deactivates
   the old price and provisions a new one under the same key, so a product
   never ends up priced by two simultaneously active prices.
+- `StripeGateway::client()` — the single construction point every Stripe
+  call goes through — refuses any non-test-mode `STRIPE_SECRET_KEY` unless
+  `COMMERCE_LIVE_AUTHORIZED=true` is explicitly set, independent of
+  `APP_ENV`. Live provisioning and live charges require that separate,
+  explicit authorization.
 
 ## Shelfpress reconciliation (Phase 5)
 
@@ -245,6 +272,27 @@ financial results, and retiring the product once sold — while suspension
 and the daily AI budget ceiling are shown to actually halt progress
 mid-cycle (not only in isolation), and a replayed fulfillment never
 double-records revenue.
+
+## Production hardening (Phase 7)
+
+Addresses an independent review ahead of a suspended production
+installation. Full procedure in `docs/deployment.md`.
+
+- A fresh installation defaults to **suspended**, with
+  `ai_daily_budget_cents`, `research_enabled`, `publication_enabled` all
+  seeded off (migration 010) — correcting a prior default that left a new
+  install active. `bin/console verify:suspended` confirms all seven
+  discretionary/external-activity conditions are actually off.
+- Five activation controls are independent of each other and of
+  `suspend`/`resume`: AI inference (`ai_daily_budget_cents`), research
+  (`research_enabled`), correspondence (`OUTBOUND_MAIL_ENABLED`),
+  publication (`publication_enabled`), and commerce
+  (`CHECKOUT_ENABLED`/`COMMERCE_LIVE_AUTHORIZED`). See `docs/deployment.md`
+  Section 7 for the full table.
+- `composer test:e2e` runs against a dedicated, isolated `test_ljholiday`
+  database (overridden before `bootstrap/app.php` connects), never the
+  real `ljholiday` database — see `tests/e2e.php`'s docblock for the
+  one-time setup this requires.
 
 ## Adding a page
 

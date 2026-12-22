@@ -367,6 +367,81 @@ Live commercial evidence (Phase 2 transactions, Phase 5's reconciled
 Shelfpress history) will inform actual business decisions once real traffic
 exists; it was never a prerequisite for building any of the above.
 
+## Phase 7 — Production hardening (implemented)
+
+Addresses an independent review of Phase 6, ahead of a suspended production
+installation. Full deployment procedure in `docs/deployment.md`.
+
+- **Retrieval and evaluation of original sources.** `research_evidence`
+  (migration 010) gained `retrieval_status`/`retrieved_excerpt`:
+  `PageContentFetcher` actually fetches each search result's own URL (not
+  just its snippet) the moment `CommercialResearchService` persists it.
+  `evaluate_opportunity`'s approval path now *requires* a non-empty
+  `evidence_ids` payload naming evidence that actually exists, was
+  actually `fetched`, and belongs to the same objective — `opportunities`
+  gained a matching `evidence_ids` JSON column recording exactly which
+  evidence backed the decision. Rejecting an opportunity needs no evidence.
+- **Prospect authorization independent of model rationale.** `prospects`
+  gained `opportunity_id`, `source_url`, `contact_invitation_signal`
+  columns (migration 010). `discover_prospect` now requires an
+  `opportunity_id` in the payload and independently verifies, in code, that
+  the opportunity is `approved` (permitted purpose), that the cited
+  evidence is `fetched` and belongs to the same objective (source), and
+  that the evidence's own retrieved content actually contains a literal
+  contact-invitation phrase (`AgentActionExecutor::CONTACT_INVITATION_PHRASES`)
+  — a fixed, auditable check against the real page, never the model's
+  rationale text, which stays purely advisory.
+- **Stripe test mode enforced structurally.** `StripeGateway::client()` —
+  the single construction point the Stripe SDK goes through for both
+  Checkout and product/price provisioning — refuses any `STRIPE_SECRET_KEY`
+  that is not `sk_test_`/`rk_test_`-prefixed unless the new
+  `COMMERCE_LIVE_AUTHORIZED` env flag is explicitly `true`, independent of
+  `APP_ENV`. Live provisioning requires a separate, explicit authorization,
+  never an implication of "this is production."
+- **Isolated acceptance-test database.** `tests/e2e.php` now overrides
+  `DB_DATABASE` to a dedicated `test_ljholiday` schema before
+  `bootstrap/app.php` ever connects, so its broad task-reschedule `UPDATE`
+  and pending-reasoning-task cleanup are safe by construction — isolation
+  is a property of which database the connection points at, not of how
+  narrowly a query's `WHERE` clause happens to be written. Requires a
+  one-time `CREATE DATABASE`/`GRANT`/`migrate:up` setup step, documented in
+  the test file itself and in `docs/deployment.md`.
+- **Research expenditure inside the operating budget; the remaining
+  inference-reservation uncertainty closed.** `CommercialResearchService::research()`
+  itself (not its callers) now reserves `research.cost_cents_per_query`
+  against the same daily/total budget ceilings `AgentProposalRepository`
+  already enforces for AI inference, refusing to run — before any provider
+  call — exactly as `AgentService::act()` already did, and covering both
+  the agent's own `research_market` action and the owner's manual
+  `research:run` CLI equally. `SEARCH_COST_CENTS_PER_QUERY=0` is the
+  correct, honest value for a free-tier plan, not a placeholder.
+  `AnthropicProvider`'s cost reservation no longer estimates the request
+  envelope's overhead from a guessed flat allowance; it measures the exact
+  JSON request body that will actually be sent
+  (`AnthropicProvider::requestBody()`), used identically by the real call
+  and by `estimateMaxCostCents()`, closing the remaining source of
+  uncertainty rather than tuning the guess.
+- **A fresh installation defaults to suspended.** Migration 010 sets
+  `suspended=true` unconditionally and seeds `ai_daily_budget_cents`,
+  `research_enabled`, `publication_enabled` to their safe/off defaults —
+  correcting migration 001, which had seeded `suspended=false`.
+  `research_enabled` and `publication_enabled` (both
+  `operational_settings`, runtime-mutable, independent of each other and of
+  `suspend`/`resume`) gate `research_market` and `publish_product`
+  respectively; `COMMERCE_LIVE_AUTHORIZED` (above) is the fifth. See
+  "Operating authority" below and `docs/deployment.md` Section 7 for the
+  complete table.
+- `bin/console verify:suspended` — checks all seven discretionary/external-
+  activity conditions independently and fails if even one is not off,
+  rather than assuming a fresh install is safe.
+
+Tested by the expanded `composer test:agent` (evidence-gated opportunity
+approval, opportunity/evidence/invitation-gated prospect discovery, the
+research-budget reservation, the `research_enabled`/`publication_enabled`
+gates, and `StripeGateway`'s live/test-mode enforcement) and by
+`composer test:e2e` once its one-time isolated-database setup has been
+performed (see `tests/e2e.php`'s own docblock and `docs/deployment.md`).
+
 ## Operating authority
 
 `operational_settings.suspended` is the global switch: `bin/console suspend`
@@ -380,9 +455,21 @@ expense together (Shelfpress's own reconciled history is excluded — see
 Phase 5). Both are enforced atomically, before the agent ever calls a
 provider, by `AgentProposalRepository::reserve()`.
 
+Suspension sits above, and independently of, five further activation
+controls — `ai_daily_budget_cents` itself, `research_enabled`,
+`OUTBOUND_MAIL_ENABLED`, `publication_enabled`, and
+`CHECKOUT_ENABLED`/`COMMERCE_LIVE_AUTHORIZED` — each of which must be
+separately turned on before its own capability does anything externally
+visible, resumed or not. A fresh installation starts suspended with all
+five off (migration 010; verified by `bin/console verify:suspended`). Full
+table in `docs/deployment.md` Section 7.
+
 ## Provisioning checklist — owner-only
 
-Nothing below blocks further development; each unblocks exactly the phase named.
+The full, step-by-step production provisioning checklist, deployment and
+rollback procedure, migration/backup procedure, cron configuration and
+activation-control reference live in `docs/deployment.md`. Nothing below
+blocks further development; each unblocks exactly the phase named.
 
 - **Phase 2:** a restricted Stripe secret key, webhook signing secret, and one
   or more test-mode Price IDs for LJHoliday's own products (separate from
@@ -402,7 +489,10 @@ Nothing below blocks further development; each unblocks exactly the phase named.
   scheduled sweep only finds anything if they are; a specific
   `payment_intent` can always be reconciled on demand either way via
   `shelfpress:reconcile`.
-- **Production, when ready:** GreenGeeks (chi208) deployment access, the
-  production `.env` values for the above, and explicit authorization to push
-  to `origin/main` and pull on production — none of this repository's local
-  development requires it.
+- **Phase 7 / production, when ready:** GreenGeeks (chi208) deployment
+  access, the production `.env` values for the above, explicit
+  authorization to push to `origin/main` and pull on production, and —
+  separately from provisioning any of the above — the owner's own decision
+  to flip each of the five independent activation controls on, one at a
+  time (`docs/deployment.md` Sections 6–8). None of this repository's local
+  development requires any of it.
