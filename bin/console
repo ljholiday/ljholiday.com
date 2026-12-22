@@ -5,6 +5,8 @@ declare(strict_types=1);
 
 use LjHoliday\App\Agent\AgentProposalRepository;
 use LjHoliday\App\Agent\AgentService;
+use LjHoliday\App\Agent\Artifacts\ArtifactFormatClaimDetector;
+use LjHoliday\App\Agent\Artifacts\ArtifactGeneratorRegistry;
 use LjHoliday\App\Agent\CommercialResearchService;
 use LjHoliday\App\Agent\ModelRouter;
 use LjHoliday\App\Agent\ModelTier;
@@ -566,6 +568,78 @@ $commands = [
         foreach ($app->container()->get(ActivityLog::class)->pendingOwnerAttention() as $entry) {
             printf("[%s] %s: %s\n", $entry['occurred_at'], $entry['level'], $entry['summary']);
         }
+
+        return 0;
+    },
+
+    // A one-shot, manually run administrative pass, not a recurring check: re-examines every
+    // approved opportunity against the artifact generator registry as it exists right now,
+    // surfacing exactly the two things create_product/publish_product's own, narrower checks
+    // cannot catch after the fact -- an opportunity approved before a given capability existed,
+    // and (the more urgent case) a product already manufactured whose own text claims a format
+    // different from what it actually is. Read-only except for the ActivityLog entries it
+    // writes; never mutates an opportunity, objective or product. Safe to run more than once,
+    // though each run re-notifies for anything still unresolved.
+    'artifact:reevaluate-opportunities' => static function () use ($app): int {
+        $opportunities = $app->container()->get(OpportunityRepository::class);
+        $products = $app->container()->get(ProductRepository::class);
+        $registry = $app->container()->get(ArtifactGeneratorRegistry::class);
+        $activity = $app->container()->get(ActivityLog::class);
+
+        $examined = 0;
+        $flagged = 0;
+        foreach ($opportunities->all('approved') as $opportunity) {
+            $product = $opportunity['product_id'] !== null ? $products->findById((int) $opportunity['product_id']) : null;
+            $claimText = $opportunity['description'] . ' ' . ($product['name'] ?? '');
+            $claimedFormat = ArtifactFormatClaimDetector::detect($claimText);
+            if ($claimedFormat === null) {
+                continue; // names no registered format at all -- nothing for this pass to reevaluate
+            }
+
+            $examined++;
+            $id = (int) $opportunity['id'];
+
+            if ($product !== null) {
+                $actualFormat = (string) ($product['metadata']['artifact_format'] ?? 'markdown.text');
+                if ($actualFormat !== $claimedFormat) {
+                    $flagged++;
+                    printf("MISMATCH  opportunity #%d (product: %s): claims %s, actually %s\n", $id, $product['slug'], $claimedFormat, $actualFormat);
+                    $activity->record(
+                        category: 'agent',
+                        summary: "Opportunity #{$id}'s product \"{$product['slug']}\" claims {$claimedFormat} but was manufactured as {$actualFormat}.",
+                        subjectType: 'opportunity',
+                        subjectId: (string) $id,
+                        level: 'error',
+                        detail: ['claimed_format' => $claimedFormat, 'actual_format' => $actualFormat, 'product_slug' => $product['slug']],
+                        requiresOwnerAttention: true,
+                    );
+                } else {
+                    printf("ok        opportunity #%d (product: %s): claims and actually is %s\n", $id, $product['slug'], $claimedFormat);
+                }
+
+                continue;
+            }
+
+            if ($registry->has($claimedFormat)) {
+                printf("pending   opportunity #%d: claims %s, not yet manufactured, capability now exists\n", $id, $claimedFormat);
+
+                continue;
+            }
+
+            $flagged++;
+            printf("FAIL      opportunity #%d: claims %s, which has no registered generator\n", $id, $claimedFormat);
+            $activity->record(
+                category: 'agent',
+                summary: "Opportunity #{$id} claims a format ({$claimedFormat}) with no registered generator; approved before this capability existed.",
+                subjectType: 'opportunity',
+                subjectId: (string) $id,
+                level: 'warning',
+                detail: ['claimed_format' => $claimedFormat],
+                requiresOwnerAttention: true,
+            );
+        }
+
+        printf("\n%d approved opportunity/opportunities named a recognized format; %d flagged for owner review.\n", $examined, $flagged);
 
         return 0;
     },
