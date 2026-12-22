@@ -26,4 +26,16 @@ return [
         'templates' => BASE_PATH . '/templates',
         'storage' => BASE_PATH . '/storage',
     ],
+    'database' => [
+        'host' => $env('DB_HOST', '127.0.0.1'),
+        'port' => $env('DB_PORT', '3306'),
+        'name' => $env('DB_DATABASE', 'ljholiday'),
+        'user' => $env('DB_USERNAME', 'ljholiday'),
+        'password' => $env('DB_PASSWORD', ''),
+        'charset' => $env('DB_CHARSET', 'utf8mb4'),
+        // Shared hosting commonly prefixes database names with the hosting account name
+        // (e.g. "acct_ljholiday"). Migrations refuse to run outside this pattern; override
+        // it per environment if a deployment's real database name does not fit it.
+        'migration_name_pattern' => $env('DB_MIGRATION_NAME_PATTERN', '/^(?:[a-z0-9_]+_)?ljholiday$/i'),
+    ],
 ];
