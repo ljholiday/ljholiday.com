@@ -3,6 +3,8 @@
 
 declare(strict_types=1);
 
+use LjHoliday\App\Agent\AgentProposalRepository;
+use LjHoliday\App\Agent\AgentService;
 use LjHoliday\App\Business\ActivityLog;
 use LjHoliday\App\Business\LedgerRepository;
 use LjHoliday\App\Business\OperationalSettings;
@@ -188,6 +190,32 @@ $commands = [
         return 0;
     },
 
+    'agent:act' => static function (array $args) use ($app): int {
+        [$taskType, $prompt, $contextJson] = $args + [null, null, '{}'];
+        if ($taskType === null || $prompt === null) {
+            fwrite(STDERR, "Usage: agent:act TASK_TYPE PROMPT ['{\"json\":\"context\"}']\n");
+
+            return 64;
+        }
+        $context = json_decode($contextJson, true, flags: JSON_THROW_ON_ERROR);
+        $proposal = $app->container()->get(AgentService::class)->act($taskType, $prompt, $context);
+        echo json_encode($proposal, JSON_THROW_ON_ERROR | JSON_PRETTY_PRINT), "\n";
+
+        return $proposal['status'] === 'executed' ? 0 : 1;
+    },
+
+    'agent:proposals' => static function () use ($app): int {
+        foreach ($app->container()->get(AgentProposalRepository::class)->recent() as $proposal) {
+            printf(
+                "#%-5d %-9s %-20s %-8s cost_cents=%-5d %s\n",
+                $proposal['id'], $proposal['status'], $proposal['task_type'],
+                $proposal['action_type'] ?? '-', $proposal['cost_cents'], $proposal['created_at'],
+            );
+        }
+
+        return 0;
+    },
+
     'task:enqueue' => static function (array $args) use ($app): int {
         [$type, $category, $payloadJson] = $args + [null, 'discretionary', '{}'];
         if ($type === null) {
@@ -281,7 +309,7 @@ $commands = [
 
         try {
             $pdo = $app->container()->get(PDO::class);
-            foreach (['products', 'ledger_entries', 'tasks', 'activity_log', 'operational_settings', 'orders', 'order_reversals', 'checkout_rate_limits', 'contacts', 'conversations', 'messages', 'suppressions'] as $table) {
+            foreach (['products', 'ledger_entries', 'tasks', 'activity_log', 'operational_settings', 'orders', 'order_reversals', 'checkout_rate_limits', 'contacts', 'conversations', 'messages', 'suppressions', 'agent_proposals'] as $table) {
                 $pdo->query("SELECT 1 FROM {$table} LIMIT 0");
             }
         } catch (Throwable $error) {
@@ -310,6 +338,13 @@ $commands = [
                 $app->container()->get(Mailer::class)->check();
             } catch (Throwable $error) {
                 $failures[] = 'Outbound mail is enabled but not deliverable: ' . $error->getMessage();
+            }
+        }
+
+        $dailyBudgetCents = (int) $app->container()->get(OperationalSettings::class)->get('ai_daily_budget_cents', '0');
+        if ($dailyBudgetCents > 0) {
+            if ($app->config('agent.ai_api_key') === '' || $app->config('agent.ai_model') === '') {
+                $failures[] = 'An AI spending budget is set but AI_API_KEY or AI_MODEL is not configured.';
             }
         }
 
