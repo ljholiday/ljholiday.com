@@ -63,30 +63,20 @@ function acquireSharedTestLock(PDO $pdo): void
 }
 
 /**
- * Required by every test that can cause ActivityLog::record() to enqueue an
- * owner_notification.immediate task as a side effect of something else it is actually testing
- * (an uncertain AI provider call, a task's final failure, an inbound-mail problem, a webhook
- * failure) -- called immediately after the PDO connection is available, before anything else
- * runs. Pair with sweepOwnerNotificationTasksSince() in that test's own cleanup/finally block.
+ * The id of every owner_notification.* task row that exists right now. Used in an exact
+ * before/after diff around one specific, narrow action a test takes (a single uncertain
+ * provider call, a single handler invocation): the ids present after but absent before are
+ * exactly the rows that action created, nothing else, regardless of what else exists in the
+ * shared tasks table or when it was created. Deliberately not a watermark/range comparison --
+ * an id or time range cannot distinguish this test's own row from an unrelated one (a real
+ * webhook, a real cron run) that happens to land in the same window, so cleanup must identify
+ * the exact rows it created, never "whatever appeared afterward."
  *
- * Without this, a test-created owner_notification.* task row (never claimed within the test
- * itself, since none of these tests register that handler) sits pending in the shared tasks
- * table indefinitely. OWNER_NOTIFICATION_EMAIL stays unconfigured in every environment a test
- * can reach today, so an unclaimed row is harmless right now -- but if a developer later
- * configures a real owner address in this same local database and then runs `queue:work`, any
- * such leftover row would be claimed and a real email sent for an event that was never real.
- * Sweeping every test-created row at the end of each test run, every time, is what actually
- * closes that window, rather than merely documenting it as a known risk.
+ * @return list<int>
  */
-function ownerNotificationTaskWatermark(PDO $pdo): int
+function ownerNotificationTaskIds(PDO $pdo): array
 {
-    return (int) $pdo->query("SELECT COALESCE(MAX(id), 0) FROM tasks WHERE task_type LIKE 'owner_notification.%'")->fetchColumn();
-}
-
-/** Deletes every owner_notification.* task row created after $watermark, whatever triggered it, pending or already run. */
-function sweepOwnerNotificationTasksSince(PDO $pdo, int $watermark): void
-{
-    $pdo->prepare("DELETE FROM tasks WHERE task_type LIKE 'owner_notification.%' AND id > ?")->execute([$watermark]);
+    return array_map('intval', $pdo->query("SELECT id FROM tasks WHERE task_type LIKE 'owner_notification.%'")->fetchAll(PDO::FETCH_COLUMN));
 }
 
 /**

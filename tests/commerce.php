@@ -65,7 +65,6 @@ $app = require dirname(__DIR__) . '/bootstrap/app.php';
 require __DIR__ . '/support.php';
 refuseInProduction($app);
 $pdo = $app->container()->get(PDO::class);
-$ownerNotificationWatermark = ownerNotificationTaskWatermark($pdo);
 
 $failures = [];
 $check = static function (bool $condition, string $message) use (&$failures): void {
@@ -86,6 +85,21 @@ $cleanupData = static function () use ($pdo, $slug, $downloadFile): void {
     $productId->execute([$slug]);
     $id = $productId->fetchColumn();
     if ($id !== false) {
+        // FulfillmentService::fulfillFromSession() marks requiresOwnerAttention: true on
+        // whichever order happens to be the first the ledger has ever recorded revenue for --
+        // genuinely true every run in an environment with no real revenue history yet, so this
+        // test's own fixture order triggers it deterministically, not as a rare edge case.
+        // Matched by the exact order id(s) this test's own product owns, queried before those
+        // orders are deleted below, never by when the notification happened to be created.
+        $pdo->prepare(
+            "DELETE FROM tasks WHERE task_type = 'owner_notification.immediate'
+             AND JSON_UNQUOTE(JSON_EXTRACT(payload, '$.subject_type')) = 'order'
+             AND JSON_UNQUOTE(JSON_EXTRACT(payload, '$.subject_id')) IN (SELECT CAST(id AS CHAR) FROM orders WHERE product_id = ?)",
+        )->execute([$id]);
+        $pdo->prepare(
+            "DELETE FROM activity_log WHERE subject_type = 'order'
+             AND subject_id IN (SELECT CAST(id AS CHAR) FROM orders WHERE product_id = ?)",
+        )->execute([$id]);
         $pdo->prepare('DELETE r FROM order_reversals r JOIN orders o ON o.id = r.order_id WHERE o.product_id = ?')->execute([$id]);
         $pdo->prepare('DELETE FROM orders WHERE product_id = ?')->execute([$id]);
         $pdo->prepare('DELETE FROM ledger_entries WHERE product_id = ?')->execute([$id]);
@@ -220,7 +234,6 @@ try {
     }
     $check($limited, 'checkout is rate-limited per remote address');
 } finally {
-    sweepOwnerNotificationTasksSince($pdo, $ownerNotificationWatermark);
     $cleanup();
 }
 

@@ -23,6 +23,10 @@ final class ActivityLog
      * (a failed task, an uncertain provider call, a rejected webhook, ...) notifies the owner
      * for free, with no change of its own required.
      *
+     * Returns the id of that enqueued task, or null when requiresOwnerAttention was false and
+     * nothing was enqueued -- the one way a caller can identify exactly which task row its own
+     * call produced, rather than inferring it from timing or id order.
+     *
      * @param array<string, mixed>|null $detail
      */
     public function record(
@@ -33,7 +37,7 @@ final class ActivityLog
         string $level = 'info',
         ?array $detail = null,
         bool $requiresOwnerAttention = false,
-    ): void {
+    ): ?int {
         $statement = $this->db->prepare(
             'INSERT INTO activity_log (category, subject_type, subject_id, level, summary, detail, requires_owner_attention)
              VALUES (?, ?, ?, ?, ?, ?, ?)',
@@ -48,16 +52,18 @@ final class ActivityLog
             $requiresOwnerAttention ? 1 : 0,
         ]);
 
-        if ($requiresOwnerAttention) {
-            $this->queue->enqueue('owner_notification.immediate', [
-                'category' => $category,
-                'summary' => $summary,
-                'subject_type' => $subjectType,
-                'subject_id' => $subjectId,
-                'level' => $level,
-                'detail' => $detail,
-            ], 'fulfillment');
+        if (!$requiresOwnerAttention) {
+            return null;
         }
+
+        return $this->queue->enqueue('owner_notification.immediate', [
+            'category' => $category,
+            'summary' => $summary,
+            'subject_type' => $subjectType,
+            'subject_id' => $subjectId,
+            'level' => $level,
+            'detail' => $detail,
+        ], 'fulfillment');
     }
 
     /** @return list<array<string, mixed>> */

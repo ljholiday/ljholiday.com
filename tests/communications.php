@@ -78,7 +78,6 @@ require __DIR__ . '/support.php';
 refuseInProduction($app);
 $pdo = $app->container()->get(PDO::class);
 acquireSharedTestLock($pdo);
-$ownerNotificationWatermark = ownerNotificationTaskWatermark($pdo);
 
 // The same handler set bin/console's queue:work registers, so the real recurring tasks
 // (orders.reconcile, email.ingest) run normally instead of failing with "no handler".
@@ -120,6 +119,11 @@ $cleanupData = static function () use ($pdo, $buyerEmail, $bounceTargetEmail, $s
     }
     $pdo->prepare('DELETE FROM suppressions WHERE email IN (?, ?)')->execute([$buyerEmail, $bounceTargetEmail]);
     $pdo->prepare("DELETE FROM activity_log WHERE summary LIKE '%test-phase3.example%'")->execute();
+    // IngestMailHandler logs every successfully ingested message with requiresOwnerAttention:
+    // true, embedding the sender address in the summary it enqueues -- matched here by the same
+    // fixture-only domain as the activity_log delete above, so only this test's own fabricated
+    // messages are removed, never a real owner-notification task that happens to exist.
+    $pdo->prepare("DELETE FROM tasks WHERE task_type = 'owner_notification.immediate' AND payload LIKE '%test-phase3.example%'")->execute();
     array_map('unlink', glob($spoolDir . '/*') ?: []);
 };
 $cleanup = static function () use ($cleanupData, $spoolDir, $imapDir, $imapProcess): void {
@@ -242,7 +246,6 @@ try {
     $pendingBefore = (int) $pdo->query("SELECT COUNT(*) FROM tasks WHERE task_type = 'email.ingest' AND status = 'pending'")->fetchColumn();
     $check($pendingBefore >= 1, 'the recurring ingest task keeps a pending successor');
 } finally {
-    sweepOwnerNotificationTasksSince($pdo, $ownerNotificationWatermark);
     $cleanup();
 }
 

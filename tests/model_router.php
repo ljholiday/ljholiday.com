@@ -90,7 +90,6 @@ require __DIR__ . '/support.php';
 refuseInProduction($app);
 $pdo = $app->container()->get(PDO::class);
 acquireSharedTestLock($pdo);
-$ownerNotificationWatermark = ownerNotificationTaskWatermark($pdo);
 
 $failures = [];
 $check = static function (bool $condition, string $message) use (&$failures): void {
@@ -388,7 +387,6 @@ try {
     $check($proposals->costTodayCents() === $beforeUnavailableCost, 'an unresolvable tier never reserves any budget at all -- it fails before reservation, not after');
     $check(count($proposals->recent(50)) === $countBefore, 'an unresolvable tier never creates a proposal row -- there is nothing to settle or reconcile');
 } finally {
-    sweepOwnerNotificationTasksSince($pdo, $ownerNotificationWatermark);
     $cleanup();
     proc_terminate($anthropicProcess);
     proc_terminate($openAiProcess);
