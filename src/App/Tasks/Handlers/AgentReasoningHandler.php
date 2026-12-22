@@ -17,6 +17,7 @@ use LjHoliday\App\Business\OperationalSettings;
 use LjHoliday\App\Business\ProductRepository;
 use LjHoliday\App\Tasks\TaskHandler;
 use LjHoliday\App\Tasks\TaskQueue;
+use RuntimeException;
 use Throwable;
 
 /**
@@ -67,6 +68,10 @@ final class AgentReasoningHandler implements TaskHandler
 
             try {
                 $this->reasonAbout($objective);
+                // The provider resolved and the call completed: any earlier unavailability
+                // notice no longer describes the current state, so a future outage notifies
+                // fresh rather than staying permanently suppressed by a one-time flag.
+                $this->clearProviderUnavailableNotice();
             } catch (DomainException $error) {
                 // Suspended, or a budget ceiling reached: nothing else will succeed this cycle either.
                 if (str_contains($error->getMessage(), 'total authorized operating capital')) {
@@ -75,6 +80,21 @@ final class AgentReasoningHandler implements TaskHandler
 
                 break;
             } catch (Throwable $error) {
+                // UnavailableAiProvider::estimateMaxCostCents() throws this RuntimeException
+                // when no provider is configured for the tier -- before AgentService::act()
+                // ever reaches reserve()'s budget check. Left to the generic branch below, this
+                // both buried a problem at least as serious as depleted capital (the agent
+                // cannot act at all, on any objective, until it is fixed) and meant a
+                // simultaneously-exhausted ceiling could never be detected either, since
+                // reserve() is never reached while the provider itself cannot be resolved.
+                // Deduplicated and breaks for the same reason the capital check does: every
+                // other due objective this cycle would hit the exact same wall.
+                if ($error instanceof RuntimeException && str_contains($error->getMessage(), 'No reasoning provider is configured')) {
+                    $this->notifyProviderUnavailableOnce();
+
+                    break;
+                }
+
                 $this->activity->record(
                     category: 'agent',
                     summary: "Scheduled reasoning about objective #{$objective['id']} failed.",
@@ -112,6 +132,35 @@ final class AgentReasoningHandler implements TaskHandler
             level: 'error',
             requiresOwnerAttention: true,
         );
+    }
+
+    /**
+     * Notifies the owner the first time a reasoning cycle finds no AI provider configured for
+     * the tier, not on every due objective in that same cycle or every later cycle that finds
+     * the same outage -- deduplicated by a plain flag rather than a changing value (there is no
+     * configuration value to key on the way the capital ceiling has one), cleared the moment
+     * any objective's reasoning actually succeeds again.
+     */
+    private function notifyProviderUnavailableOnce(): void
+    {
+        if ($this->settings->get('provider_unavailable_notified', '0') === '1') {
+            return;
+        }
+
+        $this->settings->set('provider_unavailable_notified', '1');
+        $this->activity->record(
+            category: 'system',
+            summary: 'No AI reasoning provider is configured for the frontier tier; scheduled reasoning cannot proceed.',
+            level: 'error',
+            requiresOwnerAttention: true,
+        );
+    }
+
+    private function clearProviderUnavailableNotice(): void
+    {
+        if ($this->settings->get('provider_unavailable_notified', '0') !== '0') {
+            $this->settings->set('provider_unavailable_notified', '0');
+        }
     }
 
     /** @param array<string, mixed> $objective */
