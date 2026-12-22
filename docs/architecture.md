@@ -64,6 +64,13 @@ building parallel infrastructure:
   response decides, and this service is pure verification, nothing else.
   Reversal (`reverse()`) records a refund/dispute as a full ledger expense
   and blocks further downloads, keyed the same idempotent way.
+- `StripeProductService::ensureProductAndPrice()` (Phase 4) is what actually
+  puts a real Stripe Price behind a `digital` product's `stripe_price_id`.
+  Duplicate prevention is Stripe's own Price `lookup_key`
+  (`'ljholiday-' . $slug`), unique only among *active* prices: re-pricing at
+  an unchanged amount/currency reuses the existing price id; a changed
+  amount deactivates the old price before creating a new one under the same
+  key, so a product is never simultaneously priced by two active prices.
 - `StripeWebhookController` (`POST /stripe/webhook`) — verifies the signature
   (`Stripe\Webhook::constructEvent`) before anything else runs; a failed
   handler logs to `activity_log` with owner attention rather than losing the
@@ -162,7 +169,18 @@ implementation of the `AiProvider` interface, not a dependency of it.
   ever called. Two concurrent calls can never together overspend either
   ceiling. A rejected or failed-but-billed proposal still counts its real
   cost — rejecting the proposed action is not a refund of the inference call
-  that produced it.
+  that produced it. The reservation itself comes from
+  `AiProvider::estimateMaxCostCents($prompt, $context)`, which must account
+  for the provider's own system prompt and request-envelope overhead, not
+  only the caller's text — a fixed chars-per-token ratio applied to the
+  prompt alone is not a safe upper bound. When a call's billing outcome is
+  genuinely unknown — `curl_exec()` returned no response at all, as distinct
+  from a definite non-200 (cost is zero) or a malformed 200 (cost is known
+  from `usage`) — `AiProviderUncertainException` leaves the proposal
+  `status='uncertain'` with its worst-case reservation untouched rather than
+  settling it to any guessed amount, until the owner reconciles it against
+  the provider's real billing record (`resolveUncertain()`,
+  `agent:uncertain`, `agent:reconcile`).
 - `AgentService::act()` — refuses to call the provider at all if the owner
   has suspended discretionary activity, if today's `ai_daily_budget_cents`
   would be exceeded, or if the total `total_operating_capital_cents` ($100
@@ -174,11 +192,41 @@ implementation of the `AiProvider` interface, not a dependency of it.
   capability: `note`, `reply` (fulfillment — composes through Phase 3's
   `OutboundMessageService` into the conversation `$context` authorized, not
   one the model names), `outreach` (discretionary customer acquisition — a
-  new conversation with the contact `$context` authorized), `set_objective`,
-  `propose_opportunity`, `evaluate_opportunity`, `create_product` (only from
-  an *approved* opportunity), `update_product_price`, `publish_product`,
-  `retire_product`. Any other `action_type`, or a payload that fails
-  validation, is rejected before execution.
+  new conversation with the prospect `$context` authorized; requires that
+  prospect's own status to already be `qualified`, enforced here, not only
+  advisory), `set_objective`, `propose_opportunity`, `evaluate_opportunity`,
+  `research_market` (runs a real search via `CommercialResearchService`,
+  persisting every result as evidence), `create_product` (only from an
+  *approved* opportunity; a `digital` product's `content` is the model's
+  own real deliverable text, 200–20,000 characters, written to
+  `storage/products/{slug}.txt` by the executor itself — the path is always
+  derived from the slug server-side, never taken from the model's payload),
+  `discover_prospect` (requires a `research_evidence_id` naming evidence
+  already on file — never invented — establishing why contact is
+  appropriate), `qualify_prospect`, `update_product_price` (provisions a
+  real Stripe Product/Price via `StripeProductService` for a `digital`
+  product), `publish_product`, `retire_product`. Any other `action_type`, or
+  a payload that fails validation, is rejected before execution.
+- `CommercialResearchService` / `SearchProvider` — a provider-independent
+  commercial-research capability: `SearchProvider` is the interface,
+  `BraveSearchProvider` the one concrete implementation today
+  (`SEARCH_API_KEY`/`SEARCH_API_BASE`), mirroring the `AiProvider`/
+  `AnthropicProvider` split so no business logic names a specific search
+  provider. `research_evidence` (migration 009) persists exactly what was
+  found — query, provider, source URL, title, snippet — evidence only,
+  never a manufactured demand score; evaluation of what that evidence means
+  remains the model's own `evaluate_opportunity` judgment.
+- `ProspectRepository` / `prospects` table (migration 009) — customer
+  acquisition and qualification. `prospects.email` is unique **globally**,
+  not per product or objective, so acquisition history is coordinated
+  across products structurally: rediscovering an email already on file
+  resolves to the same prospect and never regresses its status
+  (`discovered → qualified → contacted`, or `disqualified`), and a
+  `contacted` prospect can never be targeted again from any task.
+  `nextQualifiedUncontacted()` is the deterministic selection
+  `AgentReasoningHandler` binds into `$context['prospect_id']` for
+  `outreach` — the model may propose outreach, but never choose who it
+  targets, the same structural rule Phase 4 already applied to `reply`.
 - `AnthropicProvider` — the one real `AiProvider` implemented today. Fails
   closed: both `ai_input_price_cents_per_1k` and `ai_output_price_cents_per_1k`
   must be positive before it will estimate a cost or make a call at all, so
@@ -188,39 +236,48 @@ implementation of the `AiProvider` interface, not a dependency of it.
   self-perpetuating Phase 1 task, same pattern as `orders.reconcile`, that
   takes one bounded step on every active objective due (a 30-minute
   per-objective cooldown) through the same `AgentService::act()` path manual
-  use goes through. Its context includes `financial_performance` (ledger
-  totals, overall and by product) for financial evaluation and strategy
-  adjustment. Manual CLI invocation alone was judged insufficient for
-  autonomous operation; this is what makes it actually run unattended.
+  use goes through. Its context carries enough persistent state that the
+  model can determine its own next action rather than being told one:
+  every existing product business-wide (slug, status, type, price,
+  whether it has a deliverable), recent research evidence for the
+  objective, the prospect pipeline's counts by status, the
+  discovered-but-unqualified prospects actually awaiting a decision
+  (`pending_qualification` — a bare count isn't actionable; `qualify_prospect`
+  needs a real `prospect_id`, exactly as `discover_prospect` needs a real
+  `research_evidence_id`), recent proposals, and `financial_performance`
+  (ledger totals, overall and by product). Manual CLI invocation alone was
+  judged insufficient for autonomous operation; this is what makes it
+  actually run unattended.
 - Messages carry a `category` (migration 007): a reply to an existing
   conversation is `fulfillment`; agent-initiated outreach is `discretionary`,
   so suspension actually holds it. `SendOutboundMailHandler` revalidates
   suppression unconditionally and suspension for discretionary mail
   immediately before sending, not only at compose time.
 - `bin/console agent:act TASK_TYPE PROMPT ['{"json":"context"}']`,
-  `agent:proposals`, `agent:objective:set|list`, `agent:report` (a
-  deterministic aggregation — owner reporting never itself costs an
-  inference call). `preflight` additionally checks that a non-zero AI budget
-  has `AI_API_KEY`/`AI_MODEL`/positive pricing actually configured.
+  `agent:proposals`, `agent:uncertain`, `agent:reconcile ID COST_CENTS`,
+  `agent:objective:set|list`, `agent:report` (a deterministic aggregation —
+  owner reporting never itself costs an inference call), `research:run
+  QUERY [OBJECTIVE_ID]`, `prospects:list [STATUS]`. `preflight` additionally
+  checks that a non-zero AI budget has `AI_API_KEY`/`AI_MODEL`/positive
+  pricing actually configured, and that the `research_evidence`/`prospects`
+  tables exist.
 
-Tested by `composer test:agent` against a loopback fixture standing in for
-the Anthropic Messages API — no network access and no real AI credential.
-Covers every action type, atomic reservation under real concurrency (two
-`agent:act` processes against a one-reservation budget), fractional-cent
-cost, fail-closed pricing, a reply/outreach bound to its authorized
-recipient regardless of what the model proposes, the discretionary/
-fulfillment split with suspension and suppression revalidated at send time,
-and scheduled reasoning (including its cooldown) running with no CLI
-invocation. Blocked only on a real hosted AI credential, confirmation of
-which provider to use in production, and the owner setting a non-zero
-`ai_daily_budget_cents`.
-
-**Known gap:** "commercial research" has no external web-search tool behind
-it — no search provider was specified or authorized, so the reasoning step's
-only research is the business's own data (`financial_performance`, recent
-proposals, the objective/opportunity it is working from). Wiring a real
-external research capability needs the owner to choose and authorize a
-provider, the same way Phase 4 itself needed an AI credential.
+Tested by `composer test:agent` against loopback fixtures standing in for
+the Anthropic Messages, Brave Search and Stripe APIs — no network access
+and no real credential. Covers every action type, atomic reservation under
+real concurrency (two `agent:act` processes against a one-reservation
+budget), fractional-cent cost, fail-closed pricing, an uncertain-outcome
+reservation preserved then reconciled, a reply/outreach/qualify bound to
+its authorized target regardless of what the model proposes, cross-product
+acquisition dedup (a contacted prospect can never be re-targeted;
+rediscovery never regresses status), grounded research/discovery (rejected
+without real evidence on file), real Stripe product/price provisioning and
+its duplicate-prevention/re-pricing behavior, the discretionary/fulfillment
+split with suspension and suppression revalidated at send time, and
+scheduled reasoning (including its cooldown) running with no CLI
+invocation. Blocked only on a real hosted AI credential, a real Brave
+Search (or other) API key, confirmation of which providers to use in
+production, and the owner setting a non-zero `ai_daily_budget_cents`.
 
 ## Phase 5 — Shelfpress reconciliation (implemented)
 
@@ -239,13 +296,25 @@ its transactions straight from Stripe.
   (`source = 'shelfpress'`, `external_reference = 'shelfpress:{id}'`,
   idempotent), attributed to no LJHoliday product — no competing order or
   fulfillment record is ever created. Shelfpress remains solely responsible
-  for delivering what it sold.
+  for delivering what it sold. A refund or dispute is delta-tracked, not
+  recorded once: `external_reference` carries the *cumulative* refunded
+  amount (`'shelfpress:{id}:refund:{totalCents}'`), so only the increase
+  since the last recorded amount is ever added — a partial-then-full refund
+  is two correct entries summing to the real total, and re-examining an
+  unchanged transaction is a safe no-op.
+- `recheckRefunds($lookbackDays = 90, $limit = 50)` — re-`retrieve()`s every
+  Shelfpress revenue entry's payment intent recorded within the lookback
+  window and re-runs the same recording logic on each. This is what catches
+  a refund or dispute issued long after the original discovery sweep
+  already passed a transaction by: `reconcileRecent()`'s own watermark
+  (`shelfpress_reconciled_until`) only ever looks forward by Stripe creation
+  time, so it would never re-examine something it already found once.
 - `ReconcileShelfpressHandler` (`shelfpress.reconcile`, migration 008) — a
   self-perpetuating Phase 1 task, same pattern as `orders.reconcile`,
-  sweeping Stripe on a schedule past a watermark
-  (`shelfpress_reconciled_until`). If LJHoliday and Shelfpress ever turn out
-  to be on different Stripe accounts, the search simply returns nothing — a
-  safe no-op either way, so running it unconditionally carries no risk.
+  sweeping Stripe on a schedule past the watermark and then calling
+  `recheckRefunds()` on every run. If LJHoliday and Shelfpress ever turn out
+  to be on different Stripe accounts, both simply return nothing — a safe
+  no-op either way, so running them unconditionally carries no risk.
 - `LedgerRepository::totalsExcludingSource('shelfpress')` — Shelfpress's
   reconciled history is excluded from the figure Phase 4's $100
   operating-capital ceiling checks against; that cap bounds what the
@@ -261,22 +330,38 @@ no connection to the real Shelfpress application or database is made.
 
 ## Phase 6 — Autonomous expansion (implemented)
 
-The full product lifecycle — discovering, evaluating, creating, pricing,
-publishing, selling, fulfilling, measuring and retiring — is exercised
-end to end in `composer test:e2e`, in one continuous narrative rather than
-each mechanism proven only in isolation: an objective is received, the agent
-identifies and evaluates an opportunity, creates a `digital` product from the
-approved one, prices and publishes it, acquires a simulated customer through
-`outreach`, a simulated buyer completes Checkout and is fulfilled through the
-real Phase 2 path (not the agent's own — a customer buying is not something
-the agent does on anyone's behalf), financial results land in the ledger,
-and — using those real results — the agent retires the product and closes
-the objective. Suspension, the daily AI budget ceiling, the
-opportunity-approval authorization boundary (a product cannot be created
-from an opportunity nobody evaluated), and failure recovery (a replayed
-fulfillment, as a retried webhook would cause, never double-records revenue)
-are all verified mid-cycle in this same run, not only in each phase's own
-isolated test.
+The full product lifecycle — researching, discovering, evaluating,
+creating, pricing, publishing, acquiring a customer, selling, fulfilling,
+measuring and retiring — is exercised end to end in `composer test:e2e`,
+driven entirely through the real scheduled dispatcher (`AgentReasoningHandler`
+and `SendOutboundMailHandler`, the same handlers a production cron would
+run), never by the test calling individual agent actions with hand-picked
+payloads. The test supplies nothing but one business objective and
+authorized operating limits: no finished product, no prospective customer,
+and no predetermined Stripe Price ID. External conditions are simulated by
+fixtures — a loopback search fixture for market conditions, a loopback
+Stripe fixture for payment events, and (standing in for the AI provider's
+responses, exactly as those two fixtures stand in for their own services)
+`tests/fixtures/anthropic-brain-server.php`, which computes its decision
+from the same context `AgentReasoningHandler` really builds. The business
+logic that connects one decision to the next throughout is the real
+`AgentReasoningHandler`/`AgentService`/`AgentActionExecutor` code under
+test, not the fixture.
+
+In one continuous run: the agent proposes and (grounded in persisted
+research evidence) evaluates an opportunity, creates a `digital` product
+with its own generated deliverable content, provisions a real Stripe price
+for it, publishes it, discovers and qualifies a prospect from that same
+research evidence and contacts them through `outreach` — and only once
+that prospect has actually been contacted does a simulated buyer complete
+Checkout and get fulfilled through the real Phase 2 path (not the agent's
+own — a customer buying is not something the agent does on anyone's
+behalf). Financial results land in the ledger, and — using those real
+results — the agent retires the product and closes the objective.
+Suspension, the daily AI budget ceiling, and failure recovery (a replayed
+fulfillment, as a retried webhook would cause, never double-records
+revenue) are all verified mid-cycle in this same run, not only in each
+phase's own isolated test.
 
 Live commercial evidence (Phase 2 transactions, Phase 5's reconciled
 Shelfpress history) will inform actual business decisions once real traffic
@@ -307,11 +392,11 @@ Nothing below blocks further development; each unblocks exactly the phase named.
   not replacing it.
 - **Phase 4:** an Anthropic API key (`AnthropicProvider` is implemented
   against it already; confirm if a different provider is actually wanted),
-  and the owner setting a non-zero `ai_daily_budget_cents`
+  a Brave Search API key (`BraveSearchProvider` is implemented against it
+  already; confirm if a different search provider is actually wanted), and
+  the owner setting a non-zero `ai_daily_budget_cents`
   (`bin/console settings:set ai_daily_budget_cents <cents>`) once ready for
-  the agent to actually spend on inference. A real external research/search
-  provider, if commercial research should ever go beyond the business's own
-  data (see Phase 4's known gap above).
+  the agent to actually spend on inference.
 - **Phase 5:** confirmation of whether LJHoliday's and Shelfpress's Stripe
   accounts are actually the same one — `ReconcileShelfpressHandler`'s
   scheduled sweep only finds anything if they are; a specific
