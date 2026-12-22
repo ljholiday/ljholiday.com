@@ -110,6 +110,7 @@ $app->container()->bind(AgentReasoningHandler::class, static function (Container
         $c->get(AgentService::class),
         $c->get(TaskQueue::class),
         $c->get(ActivityLog::class),
+        $c->get(LedgerRepository::class),
     );
 });
 

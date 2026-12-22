@@ -10,6 +10,7 @@ use LjHoliday\App\Agent\AgentService;
 use LjHoliday\App\Agent\ObjectiveRepository;
 use LjHoliday\App\Agent\OpportunityRepository;
 use LjHoliday\App\Business\ActivityLog;
+use LjHoliday\App\Business\LedgerRepository;
 use LjHoliday\App\Tasks\TaskHandler;
 use LjHoliday\App\Tasks\TaskQueue;
 use Throwable;
@@ -35,6 +36,7 @@ final class AgentReasoningHandler implements TaskHandler
         private readonly AgentService $agent,
         private readonly TaskQueue $queue,
         private readonly ActivityLog $activity,
+        private readonly LedgerRepository $ledger,
     ) {
     }
 
@@ -109,14 +111,24 @@ final class AgentReasoningHandler implements TaskHandler
                 ],
                 $this->proposals->recent(5),
             ),
+            // Financial performance evaluation: real revenue/expense, overall and per product,
+            // so the model can judge whether an already-published product is working and
+            // whether this objective's strategy needs to change.
+            'financial_performance' => [
+                'overall' => $this->ledger->totals(),
+                'by_product' => $this->ledger->totalsByProduct(),
+            ],
         ];
 
-        $prompt = 'Take the single next bounded action that advances this business objective. '
-            . 'If it has no opportunities yet, propose one. If an opportunity is proposed but not '
-            . 'evaluated, evaluate it. If one is approved but has no product, create one. If a '
-            . 'draft product has no price, price it. If it is priced, publish it. If the objective '
-            . 'is finished or cannot proceed, set_objective with status completed or blocked. '
-            . 'Otherwise record a note explaining what you are waiting on.';
+        $prompt = 'Take the single next bounded action that advances this business objective, '
+            . 'using financial_performance to judge whether anything already published is '
+            . 'working. If it has no opportunities yet, propose one. If an opportunity is '
+            . 'proposed but not evaluated, evaluate it. If one is approved but has no product, '
+            . 'create one. If a draft product has no price, price it. If it is priced, publish '
+            . 'it. If a published product is performing poorly, retire it and adjust strategy: '
+            . 'set_objective with a revised description or priority. If the objective is finished '
+            . 'or cannot proceed, set_objective with status completed or blocked. Otherwise '
+            . 'record a note explaining what you are waiting on.';
 
         $this->agent->act('objective.step', $prompt, $context);
     }
