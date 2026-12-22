@@ -714,6 +714,26 @@ try {
     $oldPriceData = $oldPriceFile !== null ? json_decode((string) file_get_contents($oldPriceFile), true, flags: JSON_THROW_ON_ERROR) : null;
     $check($oldPriceData !== null && $oldPriceData['active'] === false, 'the superseded price is deactivated, not left dangling as a second active price');
 
+    // --- 22a. Finding: a lookup_key match on the shared Stripe account that is not LJHoliday's own (no matching metadata.ljholiday_slug) is never reused or modified ---
+    $foreignSlug = 'test-phase4-foreign-collision';
+    $foreignLookupKey = 'ljholiday-' . $foreignSlug;
+    $foreignPriceId = 'price_test_' . bin2hex(random_bytes(8));
+    file_put_contents($stripeFixtureDir . '/' . $foreignPriceId . '.json', json_encode([
+        'id' => $foreignPriceId, 'object' => 'price', 'active' => true,
+        'product' => 'prod_test_someoneElsesProduct', 'unit_amount' => 999, 'currency' => 'usd',
+        'lookup_key' => $foreignLookupKey, 'metadata' => ['store_product' => 'shelfpress_offline_v1'],
+    ], JSON_THROW_ON_ERROR));
+    $stripeProducts = $app->container()->get(StripeProductService::class);
+    try {
+        $stripeProducts->ensureProductAndPrice($foreignSlug, 'Collision Probe', 1500, 'usd');
+        $check(false, 'a lookup_key collision with a price lacking LJHoliday\'s own metadata is refused');
+    } catch (RuntimeException $error) {
+        $check(str_contains($error->getMessage(), 'not LJHoliday\'s own'), 'a lookup_key collision with a price lacking LJHoliday\'s own metadata is refused');
+    }
+    $foreignPriceAfter = json_decode((string) file_get_contents($stripeFixtureDir . '/' . $foreignPriceId . '.json'), true, flags: JSON_THROW_ON_ERROR);
+    $check($foreignPriceAfter['active'] === true && $foreignPriceAfter['metadata'] === ['store_product' => 'shelfpress_offline_v1'], 'the foreign price itself is left completely untouched, neither deactivated nor relabeled');
+    unlink($stripeFixtureDir . '/' . $foreignPriceId . '.json');
+
     // --- 22b. Finding: publication_enabled is an independent activation control, separate from suspend/resume ---
     $settings->set('publication_enabled', 'false');
     $respond($anthropicResponse(['action_type' => 'publish_product', 'action_payload' => ['slug' => $productSlug], 'rationale' => 'n/a']));
