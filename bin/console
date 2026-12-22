@@ -16,10 +16,12 @@ use LjHoliday\App\Communications\OutboundMessageService;
 use LjHoliday\App\Communications\SuppressionRepository;
 use LjHoliday\App\Database\Migrator;
 use LjHoliday\App\Tasks\Dispatcher;
+use LjHoliday\App\Commerce\ShelfpressReconciliationService;
 use LjHoliday\App\Tasks\Handlers\AgentReasoningHandler;
 use LjHoliday\App\Tasks\Handlers\IngestMailHandler;
 use LjHoliday\App\Tasks\Handlers\PruneActivityLogHandler;
 use LjHoliday\App\Tasks\Handlers\ReconcileOrdersHandler;
+use LjHoliday\App\Tasks\Handlers\ReconcileShelfpressHandler;
 use LjHoliday\App\Tasks\Handlers\SendOutboundMailHandler;
 use LjHoliday\App\Tasks\TaskQueue;
 
@@ -256,7 +258,7 @@ $commands = [
         $dailyBudget = (float) $settings->get('ai_daily_budget_cents', '0');
         $totalCapital = (float) $settings->get('total_operating_capital_cents', '0');
         $spentToday = $proposals->costTodayCents();
-        $spentTotal = $proposals->costAllTimeCents() + (float) $ledger->totals()['expense_cents'];
+        $spentTotal = $proposals->costAllTimeCents() + (float) $ledger->totalsExcludingSource('shelfpress')['expense_cents'];
 
         printf("Suspended: %s\n", $settings->isSuspended() ? 'yes' : 'no');
         printf("AI budget today: %.4f / %.4f cents\n", $spentToday, $dailyBudget);
@@ -281,6 +283,19 @@ $commands = [
         foreach ($app->container()->get(ActivityLog::class)->pendingOwnerAttention() as $entry) {
             printf("  [%s] %s: %s\n", $entry['occurred_at'], $entry['level'], $entry['summary']);
         }
+
+        return 0;
+    },
+
+    'shelfpress:reconcile' => static function (array $args) use ($app): int {
+        $paymentIntentId = $args[0] ?? null;
+        if ($paymentIntentId === null) {
+            fwrite(STDERR, "Usage: shelfpress:reconcile PAYMENT_INTENT_ID\n");
+
+            return 64;
+        }
+        $matched = $app->container()->get(ShelfpressReconciliationService::class)->reconcileOne($paymentIntentId);
+        echo $matched ? "Reconciled {$paymentIntentId}.\n" : "{$paymentIntentId} is not a Shelfpress transaction.\n";
 
         return 0;
     },
@@ -318,6 +333,7 @@ $commands = [
             $app->container()->get(SendOutboundMailHandler::class),
             $app->container()->get(IngestMailHandler::class),
             $app->container()->get(AgentReasoningHandler::class),
+            $app->container()->get(ReconcileShelfpressHandler::class),
         ];
         $dispatcher = new Dispatcher(
             $pdo,

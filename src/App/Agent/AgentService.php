@@ -55,7 +55,7 @@ final class AgentService
 
         $dailyBudgetCents = (float) $this->settings->get('ai_daily_budget_cents', '0');
         $totalCapitalCents = (float) $this->settings->get('total_operating_capital_cents', '0');
-        $ledgerExpenseCents = (float) $this->ledger->totals()['expense_cents'];
+        $ledgerExpenseCents = (float) $this->ledger->totalsExcludingSource('shelfpress')['expense_cents'];
 
         $proposalId = $this->proposals->reserve(
             $taskType,

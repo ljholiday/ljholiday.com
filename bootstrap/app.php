@@ -15,6 +15,7 @@ use LjHoliday\App\Business\OperationalSettings;
 use LjHoliday\App\Business\ProductRepository;
 use LjHoliday\App\Commerce\CheckoutService;
 use LjHoliday\App\Commerce\OrderRepository;
+use LjHoliday\App\Commerce\ShelfpressReconciliationService;
 use LjHoliday\App\Commerce\StripeGateway;
 use LjHoliday\App\Communications\ContactRepository;
 use LjHoliday\App\Communications\ConversationRepository;
@@ -26,6 +27,7 @@ use LjHoliday\App\Communications\SuppressionRepository;
 use LjHoliday\App\Database\Connection;
 use LjHoliday\App\Tasks\Handlers\AgentReasoningHandler;
 use LjHoliday\App\Tasks\Handlers\IngestMailHandler;
+use LjHoliday\App\Tasks\Handlers\ReconcileShelfpressHandler;
 use LjHoliday\App\Tasks\TaskQueue;
 use LjHoliday\Framework\Application;
 use LjHoliday\Framework\Container\Container;
@@ -100,6 +102,17 @@ $app->container()->bind(AgentService::class, static function (Container $c): Age
         $c->get(OperationalSettings::class),
         $c->get(ActivityLog::class),
         $c->get(LedgerRepository::class),
+    );
+});
+$app->container()->bind(ShelfpressReconciliationService::class, static function (Container $c): ShelfpressReconciliationService {
+    return new ShelfpressReconciliationService($c->get(StripeGateway::class), $c->get(LedgerRepository::class));
+});
+$app->container()->bind(ReconcileShelfpressHandler::class, static function (Container $c): ReconcileShelfpressHandler {
+    return new ReconcileShelfpressHandler(
+        $c->get(ShelfpressReconciliationService::class),
+        $c->get(OperationalSettings::class),
+        $c->get(TaskQueue::class),
+        $c->get(ActivityLog::class),
     );
 });
 $app->container()->bind(AgentReasoningHandler::class, static function (Container $c): AgentReasoningHandler {
