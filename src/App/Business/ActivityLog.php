@@ -4,16 +4,27 @@ declare(strict_types=1);
 
 namespace LjHoliday\App\Business;
 
+use LjHoliday\App\Tasks\TaskQueue;
 use PDO;
 
 /** Durable, structured history of what the business did and why, including decisions awaiting the owner. */
 final class ActivityLog
 {
-    public function __construct(private readonly PDO $db)
-    {
+    public function __construct(
+        private readonly PDO $db,
+        private readonly TaskQueue $queue,
+    ) {
     }
 
-    /** @param array<string, mixed>|null $detail */
+    /**
+     * requiresOwnerAttention also enqueues an immediate owner-notification email
+     * (owner_notification.immediate, category 'fulfillment' so it sends even while suspended)
+     * -- every existing call site that already marks something as needing owner attention
+     * (a failed task, an uncertain provider call, a rejected webhook, ...) notifies the owner
+     * for free, with no change of its own required.
+     *
+     * @param array<string, mixed>|null $detail
+     */
     public function record(
         string $category,
         string $summary,
@@ -36,6 +47,17 @@ final class ActivityLog
             $detail === null ? null : json_encode($detail, JSON_THROW_ON_ERROR),
             $requiresOwnerAttention ? 1 : 0,
         ]);
+
+        if ($requiresOwnerAttention) {
+            $this->queue->enqueue('owner_notification.immediate', [
+                'category' => $category,
+                'summary' => $summary,
+                'subject_type' => $subjectType,
+                'subject_id' => $subjectId,
+                'level' => $level,
+                'detail' => $detail,
+            ], 'fulfillment');
+        }
     }
 
     /** @return list<array<string, mixed>> */

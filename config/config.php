@@ -62,6 +62,10 @@ return [
         // blank in production.
         'mail_spool' => $env('MAIL_SPOOL', ''),
         'mail_envelope_from' => $env('MAIL_ENVELOPE_FROM', ''),
+        // Owner reporting (OwnerNotificationService), independent of OUTBOUND_MAIL_ENABLED and
+        // of suspension: operational visibility, not autonomous correspondence. Blank means no
+        // owner address is configured yet -- notifications are silently skipped, not an error.
+        'owner_notification_email' => $env('OWNER_NOTIFICATION_EMAIL', ''),
         'imap' => [
             'host' => $env('IMAP_HOST', ''),
             'port' => (int) $env('IMAP_PORT', '993'),

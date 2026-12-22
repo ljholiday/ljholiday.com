@@ -23,6 +23,7 @@ use LjHoliday\App\Business\ActivityLog;
 use LjHoliday\App\Business\AdministrativeExpenseRepository;
 use LjHoliday\App\Business\LedgerRepository;
 use LjHoliday\App\Business\OperationalSettings;
+use LjHoliday\App\Business\OwnerNotificationService;
 use LjHoliday\App\Business\ProductRepository;
 use LjHoliday\App\Commerce\CheckoutService;
 use LjHoliday\App\Commerce\OrderRepository;
@@ -71,6 +72,13 @@ $app->container()->bind(CheckoutService::class, static function (Container $c) u
     );
 });
 $app->container()->singleton(Mailer::class, new Mailer($config['communications']));
+$app->container()->bind(OwnerNotificationService::class, static function (Container $c) use ($config): OwnerNotificationService {
+    return new OwnerNotificationService(
+        $c->get(Mailer::class),
+        $config['communications']['owner_notification_email'],
+        $config['communications']['identities']['info'],
+    );
+});
 $app->container()->singleton(IdentityResolver::class, new IdentityResolver($config['communications']['identities']));
 $app->container()->bind(OutboundMessageService::class, static function (Container $c) use ($config): OutboundMessageService {
     return new OutboundMessageService(

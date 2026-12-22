@@ -105,7 +105,7 @@ try {
 
     $queue = new TaskQueue($pdo);
     $settings = new OperationalSettings($pdo);
-    $activity = new ActivityLog($pdo);
+    $activity = new ActivityLog($pdo, $queue);
     $settings->resume();
 
     $okHandler = new class implements TaskHandler {
