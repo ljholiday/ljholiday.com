@@ -51,6 +51,7 @@ $_ENV['STRIPE_SECRET_KEY'] = 'sk_test_fixture';
 $_ENV['STRIPE_WEBHOOK_SECRET'] = 'whsec_fixture';
 $_ENV['STRIPE_MOCK_URL'] = "http://127.0.0.1:{$port}";
 
+use LjHoliday\App\Business\ActivityLog;
 use LjHoliday\App\Business\LedgerRepository;
 use LjHoliday\App\Business\ProductRepository;
 use LjHoliday\App\Commerce\CheckoutService;
@@ -173,6 +174,15 @@ try {
     $check($response->status() === 204, 'a validly signed Checkout webhook is accepted');
     $orderB = $orders->find((int) $orderB['id']);
     $check($orderB['paid_at'] !== null, 'the webhook fulfilled the order');
+
+    // --- Another application's Checkout Session on the same shared Stripe merchant account is
+    // skipped silently, never treated as an error, so Stripe never retries it and no owner
+    // attention is raised for something that is expected to happen regularly ---
+    $attentionBefore = count($app->container()->get(ActivityLog::class)->pendingOwnerAttention());
+    $foreignResponse = $post(['id' => 'evt_foreign', 'type' => 'checkout.session.completed', 'data' => ['object' => ['id' => 'cs_test_foreignabc123']]]);
+    $check($foreignResponse->status() === 204, 'another application\'s Checkout Session event is accepted, not retried');
+    $attentionAfter = count($app->container()->get(ActivityLog::class)->pendingOwnerAttention());
+    $check($attentionAfter === $attentionBefore, 'skipping another application\'s event never raises owner attention');
 
     // --- Invalid signature is rejected ---
     $tamperedResponse = $webhook->handle(new Request('POST', '/stripe/webhook', [], [], ['stripe-signature' => 't=1,v1=not-a-real-signature'], '{}'));

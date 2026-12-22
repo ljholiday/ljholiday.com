@@ -60,6 +60,22 @@ if ($method === 'GET' && preg_match('~^/v1/checkout/sessions/(cs_test_ljholiday[
     }
 }
 
+// Stands in for another application's Checkout Session on the same shared Stripe merchant
+// account (Shelfpress, say): same event shape, but no ljholiday_order_id metadata at all, for
+// tests/commerce.php's "LJHoliday only processes its own transactions" coverage.
+if ($method === 'GET' && preg_match('~^/v1/checkout/sessions/(cs_test_foreign[a-z0-9]+)$~D', $path, $match)
+    && ($_GET['expand'] ?? []) === ['line_items']) {
+    echo json_encode([
+        'id' => $match[1], 'object' => 'checkout.session', 'livemode' => false,
+        'mode' => 'payment', 'status' => 'complete', 'payment_status' => 'paid',
+        'currency' => 'usd', 'amount_subtotal' => 500, 'amount_total' => 500,
+        'metadata' => [],
+        'customer_details' => ['email' => 'buyer@example.test'],
+        'line_items' => ['object' => 'list', 'has_more' => false, 'data' => []],
+    ]);
+    exit;
+}
+
 // Stands in for Stripe's own PaymentIntents search/retrieve, for tests/shelfpress.php. Fixture
 // payment intents are written directly as pi_*.json files, simulating transactions Shelfpress
 // already created in Stripe -- LJHoliday only ever reads them, never creates them.

@@ -39,7 +39,10 @@ final class FulfillmentService
 
         $orderId = $session->metadata->ljholiday_order_id ?? null;
         if (!is_numeric($orderId)) {
-            throw new DomainException('Checkout session is outside LJHoliday commerce.');
+            // Another application's Checkout Session on the same shared Stripe merchant
+            // account, identified distinctly from every other failure below so a caller that
+            // receives events account-wide (the webhook) can skip it silently, not as an error.
+            throw new OutsideLjHolidayCommerceException('Checkout session is outside LJHoliday commerce.');
         }
 
         $order = $this->orders->find((int) $orderId);
