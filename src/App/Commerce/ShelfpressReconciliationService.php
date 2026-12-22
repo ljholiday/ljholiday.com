@@ -74,6 +74,35 @@ final class ShelfpressReconciliationService
         return $found;
     }
 
+    /**
+     * Re-examines transactions already reconciled within the lookback window for a refund or
+     * dispute that happened after they were first discovered -- reconcileRecent()'s own
+     * created>N watermark only ever looks forward by creation time, so it can never by itself
+     * catch a refund issued against a transaction created long before the watermark advanced
+     * past it. Returns how many intents were re-examined.
+     */
+    public function recheckRefunds(int $lookbackDays = 90, int $limit = 50): int
+    {
+        $references = $this->ledger->recentRevenueReferences('shelfpress', $lookbackDays, $limit);
+
+        $checked = 0;
+        foreach ($references as $reference) {
+            $intentId = substr($reference, strlen('shelfpress:'));
+            if ($intentId === '') {
+                continue;
+            }
+
+            $intent = $this->stripe->client()->paymentIntents->retrieve(
+                $intentId,
+                ['expand' => ['latest_charge.balance_transaction']],
+            );
+            $this->recordFromIntent($intent);
+            $checked++;
+        }
+
+        return $checked;
+    }
+
     private function recordFromIntent(object $intent): bool
     {
         if (($intent->metadata->store_product ?? '') !== self::SHELFPRESS_PRODUCT_METADATA) {
@@ -109,16 +138,26 @@ final class ShelfpressReconciliationService
             );
         }
 
-        if ((int) ($charge->amount_refunded ?? 0) > 0) {
+        // A refund or dispute can grow (a partial refund, then later a full one; a dispute
+        // opened well after the sale) at any point after this transaction was first
+        // discovered, not only during its original discovery window. Recording the amount
+        // Stripe reports now would double-count whatever a prior sweep already recorded for
+        // this same intent, so only the delta past that prior total is ever recorded -- keyed
+        // by the new cumulative total itself, so re-examining an unchanged transaction is
+        // always a safe no-op.
+        $totalRefundedCents = (int) ($charge->amount_refunded ?? 0);
+        $alreadyRecordedCents = $this->ledger->sumByReferencePrefix('shelfpress:' . $intent->id . ':refund:');
+        $deltaCents = $totalRefundedCents - $alreadyRecordedCents;
+        if ($deltaCents > 0) {
             $this->ledger->record(
                 entryType: 'expense',
-                amountCents: (int) $charge->amount_refunded,
+                amountCents: $deltaCents,
                 description: ($charge->disputed ?? false)
                     ? "Dispute for Shelfpress order #{$orderId}"
                     : "Refund for Shelfpress order #{$orderId}",
                 currency: $currency,
                 source: 'shelfpress',
-                externalReference: 'shelfpress:' . $intent->id . ':refund',
+                externalReference: 'shelfpress:' . $intent->id . ':refund:' . $totalRefundedCents,
             );
         }
 

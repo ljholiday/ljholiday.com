@@ -109,4 +109,39 @@ final class LedgerRepository
 
         return ['revenue_cents' => $revenue, 'expense_cents' => $expense, 'net_cents' => $revenue - $expense];
     }
+
+    /**
+     * External references of revenue entries from one source, recorded within a lookback
+     * window -- used to find transactions worth re-checking for a refund or dispute that
+     * happened after the transaction was first discovered and recorded, not only within its
+     * original discovery window.
+     *
+     * @return list<string>
+     */
+    public function recentRevenueReferences(string $source, int $lookbackDays, int $limit = 50): array
+    {
+        $statement = $this->db->prepare(
+            "SELECT external_reference FROM ledger_entries
+             WHERE source = ? AND entry_type = 'revenue' AND external_reference IS NOT NULL
+               AND occurred_at >= NOW() - INTERVAL ? DAY
+             ORDER BY occurred_at DESC LIMIT ?",
+        );
+        $statement->bindValue(1, $source);
+        $statement->bindValue(2, $lookbackDays, PDO::PARAM_INT);
+        $statement->bindValue(3, $limit, PDO::PARAM_INT);
+        $statement->execute();
+
+        return array_map(static fn (array $row): string => (string) $row['external_reference'], $statement->fetchAll());
+    }
+
+    /** Sum already recorded under external references starting with this prefix -- used to compute a delta against a provider's current cumulative figure (e.g. total refunded) without double-counting what a prior sweep already recorded. */
+    public function sumByReferencePrefix(string $prefix): int
+    {
+        $statement = $this->db->prepare(
+            "SELECT COALESCE(SUM(amount_cents), 0) FROM ledger_entries WHERE external_reference LIKE ?",
+        );
+        $statement->execute([$prefix . '%']);
+
+        return (int) $statement->fetchColumn();
+    }
 }

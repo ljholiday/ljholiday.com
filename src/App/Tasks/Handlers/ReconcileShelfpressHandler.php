@@ -47,6 +47,9 @@ final class ReconcileShelfpressHandler implements TaskHandler
 
         try {
             $this->reconciliation->reconcileRecent(max(0, $since - self::OVERLAP_SECONDS));
+            // A refund or dispute can happen well after a transaction was first discovered;
+            // reconcileRecent()'s own created>N watermark can never by itself catch one.
+            $this->reconciliation->recheckRefunds();
             $this->settings->set(self::WATERMARK_KEY, (string) $now);
         } catch (Throwable $error) {
             // Not configured, or Stripe is unreachable: leave the watermark where it was, and

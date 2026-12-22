@@ -142,12 +142,44 @@ try {
     $check((int) $recount->fetchColumn() === 1, 'reconciling the same transaction twice never duplicates its revenue entry');
 
     // --- A refund/dispute is recorded as its own expense ---
-    $refundedIntent = $writeIntent(['id' => 'pi_shelfpress' . bin2hex(random_bytes(6)), 'latest_charge' => ['amount_refunded' => 1900]]);
+    $refundedIntent = $writeIntent(['id' => 'pi_shelfpress' . bin2hex(random_bytes(6)), 'latest_charge' => ['amount_refunded' => 1900, 'balance_transaction' => ['fee' => 0]]]);
     $reconciliation->reconcileOne($refundedIntent['id']);
     $refundRow = $pdo->prepare("SELECT * FROM ledger_entries WHERE external_reference = ?");
-    $refundRow->execute(['shelfpress:' . $refundedIntent['id'] . ':refund']);
+    $refundRow->execute(['shelfpress:' . $refundedIntent['id'] . ':refund:1900']);
     $refund = $refundRow->fetch();
     $check($refund !== false && (int) $refund['amount_cents'] === 1900 && $refund['entry_type'] === 'expense', 'a refunded Shelfpress charge is recorded as a reversal expense');
+
+    // --- Finding: a refund or dispute issued well after the transaction was first discovered and
+    // recorded is still caught and recorded correctly, as only the delta past what was already
+    // recorded -- not by reconcileRecent()'s own created>N watermark (which only ever looks
+    // forward by creation time), but by re-examining transactions already on file.
+    $laterRefundIntent = $writeIntent(['id' => 'pi_shelfpress' . bin2hex(random_bytes(6)), 'created' => time() - 86400 * 30, 'latest_charge' => ['amount_refunded' => 0, 'balance_transaction' => ['fee' => 0]]]);
+    $reconciliation->reconcileOne($laterRefundIntent['id']); // first discovered a month ago, no refund yet
+    $refundReference = 'shelfpress:' . $laterRefundIntent['id'] . ':refund:';
+    $noRefundYet = $pdo->prepare("SELECT COUNT(*) FROM ledger_entries WHERE external_reference LIKE ?");
+    $noRefundYet->execute([$refundReference . '%']);
+    $check((int) $noRefundYet->fetchColumn() === 0, 'a transaction with no refund yet records none');
+
+    // Stripe now reports a partial refund against the same (old) transaction.
+    $writeIntent(['id' => $laterRefundIntent['id'], 'created' => $laterRefundIntent['created'], 'latest_charge' => ['amount_refunded' => 700, 'balance_transaction' => ['fee' => 0]]]);
+    $rechecked = $reconciliation->recheckRefunds();
+    $check($rechecked >= 1, 'recheckRefunds re-examines transactions already on file, not only ones created since the last sweep');
+    $partialRefund = $pdo->prepare("SELECT SUM(amount_cents) FROM ledger_entries WHERE external_reference LIKE ?");
+    $partialRefund->execute([$refundReference . '%']);
+    $check((int) $partialRefund->fetchColumn() === 700, 'a refund that happens after original discovery is still recorded, outside reconcileRecent\'s own creation-time window');
+
+    // The same partial refund, re-examined again with nothing new: must never double-record.
+    $reconciliation->recheckRefunds();
+    $partialRefundAgain = $pdo->prepare("SELECT SUM(amount_cents) FROM ledger_entries WHERE external_reference LIKE ?");
+    $partialRefundAgain->execute([$refundReference . '%']);
+    $check((int) $partialRefundAgain->fetchColumn() === 700, 're-examining an unchanged refund is a safe no-op, not a duplicate');
+
+    // The refund later grows to a full refund: only the delta past the partial refund is recorded.
+    $writeIntent(['id' => $laterRefundIntent['id'], 'created' => $laterRefundIntent['created'], 'latest_charge' => ['amount' => 1900, 'amount_refunded' => 1900, 'balance_transaction' => ['fee' => 0]]]);
+    $reconciliation->recheckRefunds();
+    $fullRefundTotal = $pdo->prepare("SELECT SUM(amount_cents) FROM ledger_entries WHERE external_reference LIKE ?");
+    $fullRefundTotal->execute([$refundReference . '%']);
+    $check((int) $fullRefundTotal->fetchColumn() === 1900, 'a refund that grows later is recorded as only the new delta, summing correctly to the real total refunded');
 
     // --- A transaction that is not Shelfpress's is never reconciled ---
     $foreignIntent = $writeIntent(['id' => 'pi_shelfpress' . bin2hex(random_bytes(6)), 'metadata' => ['store_product' => 'something_else']]);
