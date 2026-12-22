@@ -186,8 +186,9 @@ reasoning tier (`ModelTier`/`ModelRouter` — see below), not by name.
 - `AgentService::act()` — refuses to call the provider at all if the owner
   has suspended discretionary activity, if today's `ai_daily_budget_cents`
   would be exceeded, or if the total `total_operating_capital_cents` ($100
-  by default, across AI cost and every ledger expense together) would be
-  exceeded. `$context` is supplied by the calling code, never the model, and
+  by default, across AI cost, every ledger expense and every administrative
+  expense together) would be exceeded. `$context` is supplied by the calling
+  code, never the model, and
   is the sole source the executor trusts for a reply's or outreach's
   recipient — the model drafts content, never picks who it goes to.
 - `AgentActionExecutor` — the closed action set, one bounded tool per
@@ -257,6 +258,35 @@ reasoning tier (`ModelTier`/`ModelRouter` — see below), not by name.
   already-configured deployment keeps working unchanged. `*_API_BASE` /
   `OLLAMA_URL` are overridable so tests run against loopback fixtures
   instead of the real APIs.
+- `administrative_expenses` table (migration 012) + `AdministrativeExpenseRepository`
+  — a billable provider call made outside any `agent_proposals` task: a
+  manual or diagnostic verification against a real AI or search provider.
+  Never a fabricated `agent_proposals` row (there is no task, action or
+  rationale to put there) and never a `ledger_entries` row (`amount_cents`
+  there is whole cents only; provider usage is billed in fractional cents).
+  `recordEstimated()`/`confirm()` mirror `AgentProposalRepository`'s own
+  reserve-then-settle lifecycle (`status`: `estimated` until the real
+  outcome is known, then `confirmed` at the provider's real, sub-cent-precise
+  charge — a failed-but-billed call still confirms at its real incurred
+  cost, never left at zero or silently dropped); `recordConfirmed()`
+  reconciles a call that already happened, with no estimate phase, at its
+  real, already-known cost. Both `AgentService::act()` and
+  `CommercialResearchService::research()` add this table's running total
+  into the same `total_operating_capital_cents` check they already enforce,
+  so an administrative call counts against the ceiling exactly like a
+  settled proposal does. `bin/console model:diagnostic TIER
+  MAX_COST_CENTS PROMPT` runs one real, minimal, owner-initiated call
+  against a tier's resolved provider — refusing before the call, and
+  recording nothing at all, if the worst-case estimate exceeds the given
+  cap; otherwise recording it as estimated beforehand and confirmed
+  afterward. It calls the provider's `propose()` directly, never through
+  `AgentService::act()`, so nothing it returns is ever executed and the
+  owner's suspension setting is never touched. `bin/console
+  administrative:record PROVIDER MODEL_OR_- COST_CENTS DESCRIPTION
+  [PROMPT_TOKENS] [COMPLETION_TOKENS]` records a call that already happened
+  outside either command. `agent:report` shows the running administrative
+  total, and how much of it is still only estimated, alongside the AI and
+  ledger totals it already reported.
 - `AgentReasoningHandler` (`agent.reason`) — the actual autonomy: a
   self-perpetuating Phase 1 task, same pattern as `orders.reconcile`, that
   takes one bounded step on every active objective due (a 30-minute
@@ -282,16 +312,19 @@ reasoning tier (`ModelTier`/`ModelRouter` — see below), not by name.
   `agent:proposals`, `agent:uncertain`, `agent:reconcile ID COST_CENTS`,
   `agent:objective:set|list`, `agent:report` (a deterministic aggregation —
   owner reporting never itself costs an inference call), `research:run
-  QUERY [OBJECTIVE_ID]`, `prospects:list [STATUS]`. `preflight` additionally
-  checks that a non-zero AI budget has a usable frontier tier — resolved
-  through `ModelRouter` exactly as a real call would be, legacy or per-tier
-  configuration alike — and that the `research_evidence`/`prospects` tables
-  exist.
+  QUERY [OBJECTIVE_ID]`, `prospects:list [STATUS]`, `model:diagnostic TIER
+  MAX_COST_CENTS PROMPT`, `administrative:record PROVIDER MODEL_OR_-
+  COST_CENTS DESCRIPTION [PROMPT_TOKENS] [COMPLETION_TOKENS]`. `preflight`
+  additionally checks that a non-zero AI budget has a usable frontier tier
+  — resolved through `ModelRouter` exactly as a real call would be, legacy
+  or per-tier configuration alike — and that the
+  `research_evidence`/`prospects`/`administrative_expenses` tables exist.
 
-Tested by `composer test:agent` and `composer test:model-router` against
-loopback fixtures standing in for the Anthropic Messages, OpenAI Responses,
-Ollama chat, Brave Search and Stripe APIs — no network access and no real
-credential. Covers every action type, atomic reservation under
+Tested by `composer test:agent`, `composer test:model-router` and
+`composer test:administrative-expenses` against loopback fixtures standing
+in for the Anthropic Messages, OpenAI Responses, Ollama chat, Brave Search
+and Stripe APIs — no network access and no real credential. Covers every
+action type, atomic reservation under
 real concurrency (two `agent:act` processes against a one-reservation
 budget), fractional-cent cost, fail-closed pricing, an uncertain-outcome
 reservation preserved then reconciled, a reply/outreach/qualify bound to

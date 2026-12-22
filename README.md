@@ -19,6 +19,7 @@ composer test:commerce
 composer test:communications
 composer test:agent
 composer test:model-router
+composer test:administrative-expenses
 composer test:shelfpress
 composer test:e2e
 ```
@@ -197,6 +198,32 @@ own `$context` — the model drafts content, never picks who it goes to.
   must never weaken — that a fallback call is reserved and settled against
   the real operating budget exactly like a direct one, and that an
   unresolvable tier never reserves anything at all.
+- A billable provider call made outside any `agent_proposals` task — a
+  manual or diagnostic verification against a real AI or search provider —
+  is recorded in `administrative_expenses`
+  (`AdministrativeExpenseRepository`), never as a fabricated
+  `agent_proposals` row and never as a `ledger_entries` row (whose
+  `amount_cents` is whole cents only; provider usage is billed in
+  fractional cents). Each row is `estimated` (a worst-case figure reserved
+  before the real outcome is known) until `confirm()` settles it to the
+  provider's real, sub-cent-precise charge — both states count toward
+  `total_operating_capital_cents`, the same ceiling `AgentService` and
+  `CommercialResearchService` already enforce, so a diagnostic call can
+  never silently sit outside the operating budget. `bin/console
+  model:diagnostic TIER MAX_COST_CENTS PROMPT` runs one real, minimal,
+  owner-initiated call against a resolved tier's provider — refusing
+  before the call if its worst-case estimate exceeds the given cap,
+  recording it as estimated beforehand and confirmed afterward, and never
+  executing whatever action the model proposes. `bin/console
+  administrative:record PROVIDER MODEL_OR_- COST_CENTS DESCRIPTION
+  [PROMPT_TOKENS] [COMPLETION_TOKENS]` reconciles a call that already
+  happened, at its real, already-known cost. `agent:report` shows the
+  running administrative total alongside the AI and ledger totals it
+  already reported.
+- `composer test:administrative-expenses` covers the estimate/confirm
+  lifecycle and its sub-cent precision, the ceiling-check integration in
+  `AgentService`, and both CLI commands end to end against a real loopback
+  fixture.
 
 ## Commercial research and customer acquisition
 

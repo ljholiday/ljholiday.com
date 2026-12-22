@@ -61,6 +61,8 @@ to actually resolve to a usable, priced provider — checked through
 `ModelRouter` exactly as a real call would be, whether that tier is
 configured via the legacy `AI_*` keys or the per-tier `MODEL_FRONTIER_*`
 ones; a non-test Stripe key requires `COMMERCE_LIVE_AUTHORIZED`), that
+every table the application relies on actually exists (including
+`administrative_expenses`), that
 `PAGE_FETCHER_ALLOW_PRIVATE_HOSTS` (test-only; disables research
 page-retrieval's SSRF protection) is not set, and exits non-zero on the
 first problem found.
@@ -276,7 +278,17 @@ start spending, start publishing) only they can make.
   everything. Leave `ai_daily_budget_cents` at `0` until ready for the
   agent to actually spend, then `bin/console settings:set
   ai_daily_budget_cents <cents>` -- `preflight` confirms the frontier tier
-  actually resolves before that budget is relied on.
+  actually resolves before that budget is relied on. A manual verification
+  against the real provider (`bin/console model:diagnostic TIER
+  MAX_COST_CENTS PROMPT`) is itself real spend: it is recorded in
+  `administrative_expenses`, which counts toward
+  `total_operating_capital_cents` exactly like a settled `agent_proposals`
+  row does, never as a fabricated proposal. A charge that happened some
+  other way (outside this command) can be reconciled afterward with
+  `bin/console administrative:record PROVIDER MODEL_OR_- COST_CENTS
+  DESCRIPTION [PROMPT_TOKENS] [COMPLETION_TOKENS]`. `agent:report` shows
+  the running administrative total alongside the AI and ledger totals it
+  already reported.
 - [ ] **Commercial research:** a Brave Search API key (or confirmation of a
   different provider) and its real per-query cost in
   `SEARCH_COST_CENTS_PER_QUERY` (`0` is the correct, honest value for a
