@@ -84,21 +84,44 @@ final class OpenAiProvider implements AiProvider
         $outputTokens = (int) ($usage['output_tokens'] ?? 0);
         $cachedInputTokens = (int) ($usage['input_tokens_details']['cached_tokens'] ?? 0);
         $costCents = $this->pricing->costCents($inputTokens, $cachedInputTokens, $outputTokens);
+        $model = (string) ($response['model'] ?? $this->config['model']);
+
+        // Checked before any attempt to parse the response as a proposal: the Responses API
+        // marks a reply "completed" only when generation actually finished; "incomplete" --
+        // most commonly reaching max_output_tokens, named in incomplete_details.reason -- means
+        // whatever text exists is a fragment cut off mid-generation, not a malformed proposal.
+        // Reasoning-capable models also count their own internal reasoning tokens against the
+        // same max_output_tokens budget, so this can be reached even when very little or no
+        // visible text was ever produced.
+        $status = (string) ($response['status'] ?? 'completed');
+        if ($status !== 'completed') {
+            $reason = (string) ($response['incomplete_details']['reason'] ?? $status);
+            throw new AiProviderException(
+                "OpenAI response was incomplete (reason: {$reason}); refusing to parse a truncated reply as a proposal.",
+                $costCents,
+                $model,
+                $inputTokens,
+                $outputTokens,
+                $cachedInputTokens,
+                $reason,
+            );
+        }
 
         $text = $this->outputText($response);
         if ($text === null) {
-            throw new AiProviderException('OpenAI response had no text content.', $costCents);
+            throw new AiProviderException('OpenAI response had no text content.', $costCents, $model, $inputTokens, $outputTokens, $cachedInputTokens);
         }
 
-        $proposal = ProposalContract::parse($text, $costCents);
+        $proposal = ProposalContract::parse($text, $costCents, $model, $inputTokens, $outputTokens, $cachedInputTokens);
 
         return [
             'action_type' => $proposal['action_type'],
             'action_payload' => $proposal['action_payload'],
             'rationale' => $proposal['rationale'],
-            'model' => (string) ($response['model'] ?? $this->config['model']),
+            'model' => $model,
             'prompt_tokens' => $inputTokens,
             'completion_tokens' => $outputTokens,
+            'cached_tokens' => $cachedInputTokens,
             'cost_cents' => $costCents,
         ];
     }

@@ -12,7 +12,7 @@ interface AiProvider
 {
     /**
      * @param array<string, mixed> $context
-     * @return array{action_type: string, action_payload: array<string, mixed>, rationale: string, model: string, prompt_tokens: int, completion_tokens: int, cost_cents: float}
+     * @return array{action_type: string, action_payload: array<string, mixed>, rationale: string, model: string, prompt_tokens: int, completion_tokens: int, cached_tokens: int, cost_cents: float}
      */
     public function propose(string $taskType, string $prompt, array $context): array;
 

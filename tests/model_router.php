@@ -123,14 +123,15 @@ $respond = static function (string $fixtureDir, array $response, int $status = 2
     file_put_contents($fixtureDir . '/response.json', json_encode($response, JSON_THROW_ON_ERROR));
     file_put_contents($fixtureDir . '/status.txt', (string) $status);
 };
-$anthropicProposalResponse = static function (array $proposal, int $inputTokens = 100, int $outputTokens = 50): array {
+$anthropicProposalResponse = static function (array $proposal, int $inputTokens = 100, int $outputTokens = 50, string $stopReason = 'end_turn'): array {
     return [
         'model' => 'claude-test-fixture',
         'content' => [['type' => 'text', 'text' => json_encode($proposal, JSON_THROW_ON_ERROR)]],
         'usage' => ['input_tokens' => $inputTokens, 'output_tokens' => $outputTokens],
+        'stop_reason' => $stopReason,
     ];
 };
-$openAiProposalResponse = static function (array $proposal, int $inputTokens = 100, int $outputTokens = 50, int $cachedTokens = 0): array {
+$openAiProposalResponse = static function (array $proposal, int $inputTokens = 100, int $outputTokens = 50, int $cachedTokens = 0, string $status = 'completed'): array {
     return [
         'model' => 'gpt-test-fixture',
         'output_text' => json_encode($proposal, JSON_THROW_ON_ERROR),
@@ -139,13 +140,15 @@ $openAiProposalResponse = static function (array $proposal, int $inputTokens = 1
             'output_tokens' => $outputTokens,
             'input_tokens_details' => ['cached_tokens' => $cachedTokens],
         ],
+        'status' => $status,
     ];
 };
-$ollamaProposalResponse = static function (array $proposal, int $inputTokens = 100, int $outputTokens = 50): array {
+$ollamaProposalResponse = static function (array $proposal, int $inputTokens = 100, int $outputTokens = 50, string $doneReason = 'stop'): array {
     return [
         'message' => ['content' => json_encode($proposal, JSON_THROW_ON_ERROR)],
         'prompt_eval_count' => $inputTokens,
         'eval_count' => $outputTokens,
+        'done_reason' => $doneReason,
     ];
 };
 
@@ -180,6 +183,7 @@ try {
     $router = $app->container()->get(ModelRouter::class);
     $frontierProvider = $router->clientFor(ModelTier::Frontier);
     $check($frontierProvider->name() === 'anthropic', 'frontier falls back to the legacy AI_* configuration and resolves an Anthropic provider');
+    $check((int) $app->config('model.output_tokens') === 8192, 'the configured output-token allowance defaults to 8192, large enough for a create_product content field plus its JSON envelope');
 
     // An AnthropicProvider built directly with the *explicitly converted* per-million rate
     // (1.5 and 2.5 cents/1k, the exact values AI_INPUT_PRICE_CENTS_PER_1K / AI_OUTPUT_PRICE_
@@ -278,6 +282,35 @@ try {
     }
     $check($unavailableFailsClosed, 'UnavailableAiProvider refuses to estimate a cost rather than treating an unconfigured tier as free');
 
+    // --- 3a. AnthropicProvider: explicit incomplete-response detection before JSON parsing ---
+    $anthropicDirectProvider = new \LjHoliday\App\Agent\AnthropicProvider([
+        'api_key' => 'sk-ant-fixture', 'base_url' => "http://127.0.0.1:{$anthropicPort}", 'model' => 'claude-test-fixture',
+        'max_tokens' => 256,
+        'input_price_per_million' => 10.0, 'cached_input_price_per_million' => null, 'output_price_per_million' => 20.0,
+    ]);
+    $respond($anthropicFixtureDir, [
+        'model' => 'claude-test-fixture',
+        'content' => [['type' => 'text', 'text' => '{"action_type":"']],
+        'usage' => ['input_tokens' => 500, 'output_tokens' => 256],
+        'stop_reason' => 'max_tokens',
+    ]);
+    $anthropicIncompleteError = null;
+    try {
+        $anthropicDirectProvider->propose($taskType, 'Take an action.', []);
+    } catch (AiProviderException $error) {
+        $anthropicIncompleteError = $error;
+    }
+    $check($anthropicIncompleteError !== null, 'AnthropicProvider refuses a stop_reason "max_tokens" reply rather than attempting to parse the fragment');
+    $check($anthropicIncompleteError !== null && $anthropicIncompleteError->terminationReason === 'max_tokens', 'the incomplete exception carries the real stop_reason Anthropic reported');
+    $check(
+        $anthropicIncompleteError !== null
+            && $anthropicIncompleteError->model === 'claude-test-fixture'
+            && $anthropicIncompleteError->promptTokens === 500
+            && $anthropicIncompleteError->completionTokens === 256
+            && $anthropicIncompleteError->incurredCostCents > 0,
+        'the incomplete exception carries the real model, token usage and incurred cost the response already reported',
+    );
+
     // --- 4. OpenAiProvider: real transport round trip, structured output validation, and the
     // same financial-safety behaviors AnthropicProvider already has ---
     $respond($openAiFixtureDir, $openAiProposalResponse(['action_type' => 'note', 'action_payload' => ['summary' => 'openai ok'], 'rationale' => 'n/a'], inputTokens: 1000, outputTokens: 200, cachedTokens: 400));
@@ -285,6 +318,7 @@ try {
     $openAiProposal = $openAiProvider->propose($taskType, 'Take an action.', []);
     $check($openAiProposal['action_type'] === 'note', 'OpenAiProvider parses a valid proposal from a Responses-shaped reply');
     $check($openAiProposal['prompt_tokens'] === 1000 && $openAiProposal['completion_tokens'] === 200, 'OpenAiProvider reports the real token usage Responses returned');
+    $check($openAiProposal['cached_tokens'] === 400, 'OpenAiProvider reports its real cached-token usage rather than discarding it after pricing');
     // 600 uncached input tokens + 400 cached input tokens (no cached rate configured, so billed
     // at the same input rate) + 200 output tokens, at 10.0/20.0 USD per million.
     $expectedOpenAiCostCents = (600 / 1_000_000 * 10.0 + 400 / 1_000_000 * 10.0 + 200 / 1_000_000 * 20.0) * 100;
@@ -298,6 +332,33 @@ try {
         $openAiMalformed = $error->incurredCostCents > 0;
     }
     $check($openAiMalformed, 'OpenAiProvider rejects a non-JSON reply but still carries its real incurred cost');
+
+    // An "incomplete" status (most commonly max_output_tokens) is detected and refused before
+    // any attempt to parse the (truncated, fragment) text as a proposal, carrying the real
+    // model/token/cost detail the response itself reported plus the provider's own reason.
+    $respond($openAiFixtureDir, [
+        'model' => 'gpt-test-fixture',
+        'output_text' => '{"action_type":"',
+        'status' => 'incomplete',
+        'incomplete_details' => ['reason' => 'max_output_tokens'],
+        'usage' => ['input_tokens' => 1200, 'output_tokens' => 256, 'input_tokens_details' => ['cached_tokens' => 0]],
+    ]);
+    $openAiIncompleteError = null;
+    try {
+        $openAiProvider->propose($taskType, 'Take an action.', []);
+    } catch (AiProviderException $error) {
+        $openAiIncompleteError = $error;
+    }
+    $check($openAiIncompleteError !== null, 'OpenAiProvider refuses an incomplete (non-"completed") reply rather than attempting to parse the fragment');
+    $check($openAiIncompleteError !== null && $openAiIncompleteError->terminationReason === 'max_output_tokens', 'the incomplete exception carries the real reason the Responses API reported');
+    $check(
+        $openAiIncompleteError !== null
+            && $openAiIncompleteError->model === 'gpt-test-fixture'
+            && $openAiIncompleteError->promptTokens === 1200
+            && $openAiIncompleteError->completionTokens === 256
+            && $openAiIncompleteError->incurredCostCents > 0,
+        'the incomplete exception carries the real model, token usage and incurred cost the response already reported',
+    );
 
     $deadOpenAiPort = $findPort(); // nothing is listening here
     $deadOpenAi = new ModelRouter(array_merge($baseRouterConfig, [
@@ -331,8 +392,33 @@ try {
     $ollamaProvider = $cheapOpenAi->clientFor(ModelTier::InHouse);
     $ollamaProposal = $ollamaProvider->propose($taskType, 'Take an action.', []);
     $check($ollamaProposal['action_type'] === 'note', 'OllamaProvider parses a valid proposal from a chat-shaped reply');
+    $check($ollamaProposal['cached_tokens'] === 0, 'OllamaProvider always reports zero cached tokens, having no cache concept');
     $expectedOllamaCostCents = (300 / 1_000_000 * 10.0 + 100 / 1_000_000 * 20.0) * 100;
     $check(abs($ollamaProposal['cost_cents'] - $expectedOllamaCostCents) < 0.0001, 'OllamaProvider prices its real reported usage, with no cached-input contribution');
+
+    // done_reason "length" means num_predict (this provider's max_tokens) was reached before
+    // generation finished -- refused before parsing, same as the other two providers.
+    $respond($ollamaFixtureDir, [
+        'message' => ['content' => '{"action_type":"'],
+        'prompt_eval_count' => 400,
+        'eval_count' => 256,
+        'done_reason' => 'length',
+    ]);
+    $ollamaIncompleteError = null;
+    try {
+        $ollamaProvider->propose($taskType, 'Take an action.', []);
+    } catch (AiProviderException $error) {
+        $ollamaIncompleteError = $error;
+    }
+    $check($ollamaIncompleteError !== null, 'OllamaProvider refuses a done_reason "length" reply rather than attempting to parse the fragment');
+    $check($ollamaIncompleteError !== null && $ollamaIncompleteError->terminationReason === 'length', 'the incomplete exception carries the real done_reason Ollama reported');
+    $check(
+        $ollamaIncompleteError !== null
+            && $ollamaIncompleteError->promptTokens === 400
+            && $ollamaIncompleteError->completionTokens === 256
+            && $ollamaIncompleteError->incurredCostCents > 0,
+        'the incomplete exception carries the real token usage and incurred cost the response already reported',
+    );
 
     $respond($ollamaFixtureDir, ['message' => ['content' => 'not json at all'], 'prompt_eval_count' => 10, 'eval_count' => 5]);
     $ollamaMalformed = false;

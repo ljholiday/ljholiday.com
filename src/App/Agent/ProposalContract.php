@@ -59,10 +59,19 @@ final class ProposalContract
     /**
      * @return array{action_type: string, action_payload: array<string, mixed>, rationale: string}
      * @throws AiProviderException if $text is not a valid proposal, carrying the real cost this
-     *     call already incurred (known by the time a reply exists, regardless of its shape)
+     *     call already incurred and whatever of the response's own model/token/termination
+     *     detail the caller already has in hand (known by the time a reply exists, regardless
+     *     of its shape)
      */
-    public static function parse(string $text, float $incurredCostCents): array
-    {
+    public static function parse(
+        string $text,
+        float $incurredCostCents,
+        ?string $model = null,
+        ?int $promptTokens = null,
+        ?int $completionTokens = null,
+        ?int $cachedTokens = null,
+        ?string $terminationReason = null,
+    ): array {
         $proposal = json_decode($text, true);
         if (!is_array($proposal)
             || !isset($proposal['action_type'], $proposal['action_payload'], $proposal['rationale'])
@@ -70,7 +79,15 @@ final class ProposalContract
             || !is_array($proposal['action_payload'])
             || !is_string($proposal['rationale'])
         ) {
-            throw new AiProviderException('Provider reply was not a valid proposal: ' . $text, $incurredCostCents);
+            throw new AiProviderException(
+                'Provider reply was not a valid proposal: ' . $text,
+                $incurredCostCents,
+                $model,
+                $promptTokens,
+                $completionTokens,
+                $cachedTokens,
+                $terminationReason,
+            );
         }
 
         return [

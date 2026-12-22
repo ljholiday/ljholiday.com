@@ -83,6 +83,7 @@ $proposalResponse = static function (array $proposal, int $inputTokens = 100, in
         'model' => 'claude-test-fixture',
         'content' => [['type' => 'text', 'text' => json_encode($proposal, JSON_THROW_ON_ERROR)]],
         'usage' => ['input_tokens' => $inputTokens, 'output_tokens' => $outputTokens],
+        'stop_reason' => 'end_turn',
     ];
 };
 
@@ -222,7 +223,7 @@ try {
     $diagnosticRow = $administrativeExpenses->recent(1)[0];
     $check($diagnosticRow['status'] === 'confirmed' && (float) $diagnosticRow['cost_cents'] > 0, 'a successful diagnostic call is recorded as confirmed at its real reported cost');
 
-    $respond(['model' => 'claude-test-fixture', 'content' => [['type' => 'text', 'text' => 'not json at all']], 'usage' => ['input_tokens' => 10, 'output_tokens' => 5]]);
+    $respond(['model' => 'claude-test-fixture', 'content' => [['type' => 'text', 'text' => 'not json at all']], 'usage' => ['input_tokens' => 10, 'output_tokens' => 5], 'stop_reason' => 'end_turn']);
     [$exitMalformed, , $stderrMalformed] = $run(['model:diagnostic', 'frontier', '50', 'Take the simplest possible action.']);
     $check($exitMalformed === 1, 'model:diagnostic fails when the provider reply does not parse as a valid proposal');
     $check(str_contains($stderrMalformed, 'recorded as administrative expense'), 'a malformed-but-billed reply is still confirmed at its real incurred cost, not left at its worst-case estimate or silently dropped');

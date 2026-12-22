@@ -207,6 +207,7 @@ $response = [
     'model' => (string) ($request['model'] ?? 'claude-test-fixture'),
     'content' => [['type' => 'text', 'text' => json_encode($proposal, JSON_THROW_ON_ERROR)]],
     'usage' => ['input_tokens' => 200, 'output_tokens' => 80],
+    'stop_reason' => 'end_turn',
 ];
 
 header('Content-Type: application/json');

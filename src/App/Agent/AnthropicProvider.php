@@ -111,21 +111,41 @@ final class AnthropicProvider implements AiProvider
         // the moment this provider ever does.
         $cachedInputTokens = (int) ($response['usage']['cache_read_input_tokens'] ?? 0);
         $costCents = $this->pricing->costCents($inputTokens, $cachedInputTokens, $outputTokens);
+        $model = (string) ($response['model'] ?? $this->config['model']);
+
+        // Checked before any attempt to parse the response as a proposal: "end_turn" and
+        // "stop_sequence" are the only reasons a reply to this (tool-free) request shape is
+        // ever genuinely complete. "max_tokens" means the response was cut off mid-generation
+        // -- whatever text exists is a fragment, not a malformed proposal, and attempting to
+        // parse it as one would misreport a token-budget problem as a content problem.
+        $stopReason = (string) ($response['stop_reason'] ?? '');
+        if (!in_array($stopReason, ['end_turn', 'stop_sequence'], true)) {
+            throw new AiProviderException(
+                "Anthropic response was incomplete (stop_reason: {$stopReason}); refusing to parse a truncated reply as a proposal.",
+                $costCents,
+                $model,
+                $inputTokens,
+                $outputTokens,
+                $cachedInputTokens,
+                $stopReason,
+            );
+        }
 
         $text = $response['content'][0]['text'] ?? null;
         if (!is_string($text)) {
-            throw new AiProviderException('Anthropic response had no text content.', $costCents);
+            throw new AiProviderException('Anthropic response had no text content.', $costCents, $model, $inputTokens, $outputTokens, $cachedInputTokens, $stopReason);
         }
 
-        $proposal = ProposalContract::parse($text, $costCents);
+        $proposal = ProposalContract::parse($text, $costCents, $model, $inputTokens, $outputTokens, $cachedInputTokens, $stopReason);
 
         return [
             'action_type' => $proposal['action_type'],
             'action_payload' => $proposal['action_payload'],
             'rationale' => $proposal['rationale'],
-            'model' => (string) ($response['model'] ?? $this->config['model']),
+            'model' => $model,
             'prompt_tokens' => $inputTokens,
             'completion_tokens' => $outputTokens,
+            'cached_tokens' => $cachedInputTokens,
             'cost_cents' => $costCents,
         ];
     }

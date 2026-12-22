@@ -80,21 +80,42 @@ final class OllamaProvider implements AiProvider
         $outputTokens = (int) ($response['eval_count'] ?? 0);
         // Ollama reports no cache concept at all: always 0, never estimated.
         $costCents = $this->pricing->costCents($inputTokens, 0, $outputTokens);
+        $model = (string) $this->config['model'];
+
+        // Checked before any attempt to parse the response as a proposal: Ollama reports
+        // "stop" when generation finished normally and "length" when it was cut off at
+        // num_predict (this provider's max_tokens). A version that reports neither (older
+        // Ollama releases may omit done_reason) is treated as complete rather than refused, so
+        // this check only ever adds a new, explicit failure mode -- it never makes a reply
+        // Ollama itself never flagged as truncated fail where it did not before.
+        $doneReason = $response['done_reason'] ?? null;
+        if (is_string($doneReason) && $doneReason !== 'stop') {
+            throw new AiProviderException(
+                "Ollama response was incomplete (done_reason: {$doneReason}); refusing to parse a truncated reply as a proposal.",
+                $costCents,
+                $model,
+                $inputTokens,
+                $outputTokens,
+                0,
+                $doneReason,
+            );
+        }
 
         $text = $response['message']['content'] ?? null;
         if (!is_string($text)) {
-            throw new AiProviderException('Ollama response had no text content.', $costCents);
+            throw new AiProviderException('Ollama response had no text content.', $costCents, $model, $inputTokens, $outputTokens, 0);
         }
 
-        $proposal = ProposalContract::parse($text, $costCents);
+        $proposal = ProposalContract::parse($text, $costCents, $model, $inputTokens, $outputTokens, 0);
 
         return [
             'action_type' => $proposal['action_type'],
             'action_payload' => $proposal['action_payload'],
             'rationale' => $proposal['rationale'],
-            'model' => (string) $this->config['model'],
+            'model' => $model,
             'prompt_tokens' => $inputTokens,
             'completion_tokens' => $outputTokens,
+            'cached_tokens' => 0,
             'cost_cents' => $costCents,
         ];
     }

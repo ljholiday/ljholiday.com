@@ -93,7 +93,14 @@ final class AgentService
 
             throw $error;
         } catch (AiProviderException $error) {
-            $this->proposals->settleFailedCall($proposalId, $error->incurredCostCents);
+            $this->proposals->settleFailedCall(
+                $proposalId,
+                $error->incurredCostCents,
+                $error->model,
+                $error->promptTokens,
+                $error->completionTokens,
+                $error->cachedTokens,
+            );
             $this->proposals->markFailed($proposalId, 'Provider call failed: ' . $error->getMessage());
 
             throw $error;
@@ -113,6 +120,7 @@ final class AgentService
             $proposal['prompt_tokens'],
             $proposal['completion_tokens'],
             $proposal['cost_cents'],
+            $proposal['cached_tokens'],
         );
 
         if (!in_array($proposal['action_type'], AgentActionExecutor::ACTION_TYPES, true)) {

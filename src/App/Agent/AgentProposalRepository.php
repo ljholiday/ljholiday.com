@@ -84,11 +84,11 @@ final class AgentProposalRepository
     }
 
     /** Settles a reservation with the real outcome: the actual cost replaces the worst-case estimate. */
-    public function settle(int $id, string $actionType, array $actionPayload, string $rationale, string $model, int $promptTokens, int $completionTokens, float $costCents): void
+    public function settle(int $id, string $actionType, array $actionPayload, string $rationale, string $model, int $promptTokens, int $completionTokens, float $costCents, int $cachedTokens = 0): void
     {
         $statement = $this->db->prepare(
             'UPDATE agent_proposals SET action_type = ?, action_payload = ?, rationale = ?,
-                model = ?, prompt_tokens = ?, completion_tokens = ?, cost_cents = ? WHERE id = ?',
+                model = ?, prompt_tokens = ?, completion_tokens = ?, cached_tokens = ?, cost_cents = ? WHERE id = ?',
         );
         $statement->execute([
             $actionType,
@@ -97,15 +97,36 @@ final class AgentProposalRepository
             $model,
             $promptTokens,
             $completionTokens,
+            $cachedTokens,
             $costCents,
             $id,
         ]);
     }
 
-    /** Settles a reservation to its real incurred cost when the provider call itself failed (0 if nothing was actually charged). */
-    public function settleFailedCall(int $id, float $incurredCostCents): void
-    {
-        $this->db->prepare('UPDATE agent_proposals SET cost_cents = ? WHERE id = ?')->execute([$incurredCostCents, $id]);
+    /**
+     * Settles a reservation to its real incurred cost when the provider call itself failed (0
+     * if nothing was actually charged), preserving whatever of the real model/token detail the
+     * caller already has in hand -- a null argument leaves the corresponding column exactly as
+     * reserve() set it (never overwritten with a guessed or blanked-out value) rather than
+     * implying "none of this was ever available" when it simply was not captured by this
+     * particular failure path (e.g. a generic Throwable with no response of its own to report).
+     */
+    public function settleFailedCall(
+        int $id,
+        float $incurredCostCents,
+        ?string $model = null,
+        ?int $promptTokens = null,
+        ?int $completionTokens = null,
+        ?int $cachedTokens = null,
+    ): void {
+        $this->db->prepare(
+            'UPDATE agent_proposals SET cost_cents = ?,
+                model = COALESCE(?, model),
+                prompt_tokens = COALESCE(?, prompt_tokens),
+                completion_tokens = COALESCE(?, completion_tokens),
+                cached_tokens = COALESCE(?, cached_tokens)
+             WHERE id = ?',
+        )->execute([$incurredCostCents, $model, $promptTokens, $completionTokens, $cachedTokens, $id]);
     }
 
     public function markExecuted(int $id): void

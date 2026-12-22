@@ -161,11 +161,12 @@ $respond = static function (array $response, int $status = 200) use ($fixtureDir
     file_put_contents($fixtureDir . '/status.txt', (string) $status);
     @unlink($fixtureDir . '/delay_ms.txt');
 };
-$anthropicResponse = static function (array $proposal, int $inputTokens = 100, int $outputTokens = 50): array {
+$anthropicResponse = static function (array $proposal, int $inputTokens = 100, int $outputTokens = 50, string $stopReason = 'end_turn'): array {
     return [
         'model' => 'claude-test-fixture',
         'content' => [['type' => 'text', 'text' => json_encode($proposal, JSON_THROW_ON_ERROR)]],
         'usage' => ['input_tokens' => $inputTokens, 'output_tokens' => $outputTokens],
+        'stop_reason' => $stopReason,
     ];
 };
 
@@ -441,7 +442,7 @@ try {
     $check($result['status'] === 'rejected', 'an action type outside the fixed set is rejected');
 
     // --- 13. A malformed provider reply never becomes a trusted action, but its real cost is still settled ---
-    $respond(['model' => 'claude-test-fixture', 'content' => [['type' => 'text', 'text' => 'not json at all']], 'usage' => ['input_tokens' => 10, 'output_tokens' => 5]]);
+    $respond(['model' => 'claude-test-fixture', 'content' => [['type' => 'text', 'text' => 'not json at all']], 'usage' => ['input_tokens' => 10, 'output_tokens' => 5], 'stop_reason' => 'end_turn']);
     $threw = false;
     try {
         $agent->act($taskType, 'Draft a reply.', []);
@@ -606,7 +607,7 @@ try {
         $app->container()->get(LedgerRepository::class),
         $app->container()->get(AdministrativeExpenseRepository::class),
     );
-    $settings->set('ai_daily_budget_cents', (string) ($proposals->costTodayCents() + 10)); // enough headroom for the AI call's own few-cent estimate, not enough left over for a 50-cent query
+    $settings->set('ai_daily_budget_cents', (string) ($proposals->costTodayCents() + 25)); // enough headroom for the AI call's own worst-case reservation (scales with the configured output-token ceiling), not enough left over for a 50-cent query
     $respond($anthropicResponse(['action_type' => 'research_market', 'action_payload' => ['query' => 'test-phase4 should not run either', 'objective_id' => $researchObjectiveId], 'rationale' => 'n/a']));
     $result = $researchCostAgent->act($taskType, 'Research this objective.', []);
     $check($result['status'] === 'rejected', 'a research query whose real configured cost would exceed the remaining daily budget is refused before it runs');

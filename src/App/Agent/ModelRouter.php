@@ -43,7 +43,7 @@ final class ModelRouter
         }
 
         $timeout = (int) ($this->config['timeout_seconds'] ?? 30);
-        $maxTokens = (int) ($this->config['output_tokens'] ?? 1024);
+        $maxTokens = (int) ($this->config['output_tokens'] ?? 8192);
         $inputPrice = $tierConfig['input_price_per_million'] ?? 0.0;
         $cachedInputPrice = $tierConfig['cached_input_price_per_million'] ?? null;
         $outputPrice = $tierConfig['output_price_per_million'] ?? 0.0;
