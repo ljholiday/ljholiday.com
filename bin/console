@@ -10,6 +10,7 @@ use LjHoliday\App\Business\ProductRepository;
 use LjHoliday\App\Database\Migrator;
 use LjHoliday\App\Tasks\Dispatcher;
 use LjHoliday\App\Tasks\Handlers\PruneActivityLogHandler;
+use LjHoliday\App\Tasks\Handlers\ReconcileOrdersHandler;
 use LjHoliday\App\Tasks\TaskQueue;
 
 if (PHP_SAPI !== 'cli') {
@@ -95,6 +96,28 @@ $commands = [
         return 0;
     },
 
+    'order:list' => static function () use ($app): int {
+        $pdo = $app->container()->get(PDO::class);
+        $orders = $pdo->query(
+            "SELECT o.id, p.slug, o.email, o.amount_total_cents, o.currency,
+                    IF(o.paid_at IS NULL, 'pending', 'paid') AS status,
+                    r.reason AS reversal, o.downloads, o.created_at
+             FROM orders o JOIN products p ON p.id = o.product_id
+             LEFT JOIN order_reversals r ON r.order_id = o.id
+             ORDER BY o.id DESC LIMIT 100",
+        )->fetchAll();
+        foreach ($orders as $order) {
+            printf(
+                "#%-5d %-20s %-9s %-10s %6s %-4s downloads=%d %s\n",
+                $order['id'], $order['slug'], $order['reversal'] ?? $order['status'],
+                $order['email'] ?? '-', $order['amount_total_cents'] ?? '-', strtoupper((string) $order['currency']),
+                $order['downloads'], $order['created_at'],
+            );
+        }
+
+        return 0;
+    },
+
     'task:enqueue' => static function (array $args) use ($app): int {
         [$type, $category, $payloadJson] = $args + [null, 'discretionary', '{}'];
         if ($type === null) {
@@ -122,13 +145,13 @@ $commands = [
     // interval the host allows. Safe to invoke concurrently; overlapping runs no-op.
     'queue:work' => static function () use ($app): int {
         $pdo = $app->container()->get(PDO::class);
-        $pruneHandler = new PruneActivityLogHandler($pdo);
+        $handlers = [new PruneActivityLogHandler($pdo), $app->container()->get(ReconcileOrdersHandler::class)];
         $dispatcher = new Dispatcher(
             $pdo,
             $app->container()->get(TaskQueue::class),
             $app->container()->get(OperationalSettings::class),
             $app->container()->get(ActivityLog::class),
-            [$pruneHandler->type() => $pruneHandler],
+            array_combine(array_map(static fn ($h) => $h->type(), $handlers), $handlers),
         );
         $result = $dispatcher->run();
         printf("ran=%d failed=%d suspended=%s\n", $result['ran'], $result['failed'], $result['skipped_suspended'] ? 'yes' : 'no');
@@ -177,17 +200,15 @@ $commands = [
     'preflight' => static function () use ($app): int {
         $failures = [];
 
-        if (PHP_VERSION_ID < 80200 || !extension_loaded('pdo_mysql')) {
-            $failures[] = 'Use PHP 8.2 or newer with pdo_mysql.';
+        if (PHP_VERSION_ID < 80200 || !extension_loaded('pdo_mysql') || !extension_loaded('curl')) {
+            $failures[] = 'Use PHP 8.2 or newer with pdo_mysql and curl.';
         }
 
         try {
             $pdo = $app->container()->get(PDO::class);
-            $pdo->query('SELECT 1 FROM products LIMIT 0');
-            $pdo->query('SELECT 1 FROM ledger_entries LIMIT 0');
-            $pdo->query('SELECT 1 FROM tasks LIMIT 0');
-            $pdo->query('SELECT 1 FROM activity_log LIMIT 0');
-            $pdo->query('SELECT 1 FROM operational_settings LIMIT 0');
+            foreach (['products', 'ledger_entries', 'tasks', 'activity_log', 'operational_settings', 'orders', 'order_reversals', 'checkout_rate_limits'] as $table) {
+                $pdo->query("SELECT 1 FROM {$table} LIMIT 0");
+            }
         } catch (Throwable $error) {
             $failures[] = 'Database schema is incomplete. Run: php bin/console migrate:up';
         }
@@ -199,6 +220,14 @@ $commands = [
         }
         if ($environment === 'production' && !str_starts_with($url, 'https://')) {
             $failures[] = 'Production requires an HTTPS APP_URL.';
+        }
+
+        if ($app->config('commerce.checkout_enabled')) {
+            $key = (string) $app->config('commerce.stripe_key');
+            $expectedPrefix = $environment === 'production' ? '/^(sk|rk)_live_/' : '/^(sk|rk)_test_/';
+            if (!preg_match($expectedPrefix, $key) || !str_starts_with((string) $app->config('commerce.stripe_webhook_secret'), 'whsec_')) {
+                $failures[] = 'Checkout is enabled but Stripe is not configured for this environment.';
+            }
         }
 
         if ($failures !== []) {
