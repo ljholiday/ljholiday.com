@@ -7,10 +7,15 @@ use LjHoliday\App\Business\ActivityLog;
 use LjHoliday\App\Business\LedgerRepository;
 use LjHoliday\App\Business\OperationalSettings;
 use LjHoliday\App\Business\ProductRepository;
+use LjHoliday\App\Communications\Mailer;
+use LjHoliday\App\Communications\OutboundMessageService;
+use LjHoliday\App\Communications\SuppressionRepository;
 use LjHoliday\App\Database\Migrator;
 use LjHoliday\App\Tasks\Dispatcher;
+use LjHoliday\App\Tasks\Handlers\IngestMailHandler;
 use LjHoliday\App\Tasks\Handlers\PruneActivityLogHandler;
 use LjHoliday\App\Tasks\Handlers\ReconcileOrdersHandler;
+use LjHoliday\App\Tasks\Handlers\SendOutboundMailHandler;
 use LjHoliday\App\Tasks\TaskQueue;
 
 if (PHP_SAPI !== 'cli') {
@@ -118,6 +123,71 @@ $commands = [
         return 0;
     },
 
+    'mail:send' => static function (array $args) use ($app): int {
+        [$identity, $to, $subject, $body] = $args + [null, null, null, null];
+        if ($identity === null || $to === null || $subject === null || $body === null) {
+            fwrite(STDERR, "Usage: mail:send IDENTITY TO SUBJECT BODY\n");
+
+            return 64;
+        }
+        $id = $app->container()->get(OutboundMessageService::class)->compose($identity, $to, $subject, $body);
+        echo "Queued message #{$id}.\n";
+
+        return 0;
+    },
+
+    'mail:ingest' => static function () use ($app): int {
+        $app->container()->get(IngestMailHandler::class)->handle([]);
+        echo "Ingest pass complete.\n";
+
+        return 0;
+    },
+
+    'conversations:list' => static function (array $args) use ($app): int {
+        $pdo = $app->container()->get(PDO::class);
+        $identity = $args[0] ?? null;
+        $sql = 'SELECT c.id, c.identity, c.status, c.subject, k.email, c.updated_at FROM conversations c JOIN contacts k ON k.id = c.contact_id';
+        if ($identity !== null) {
+            $statement = $pdo->prepare($sql . ' WHERE c.identity = ? ORDER BY c.updated_at DESC LIMIT 100');
+            $statement->execute([$identity]);
+        } else {
+            $statement = $pdo->query($sql . ' ORDER BY c.updated_at DESC LIMIT 100');
+        }
+        foreach ($statement->fetchAll() as $conversation) {
+            printf("#%-5d %-8s %-6s %-30s %-24s %s\n", $conversation['id'], $conversation['identity'], $conversation['status'], substr((string) $conversation['subject'], 0, 30), $conversation['email'], $conversation['updated_at']);
+        }
+
+        return 0;
+    },
+
+    'suppressions:list' => static function () use ($app): int {
+        foreach ($app->container()->get(SuppressionRepository::class)->all() as $row) {
+            printf("%-40s %-10s %s\n", $row['email'], $row['reason'], $row['created_at']);
+        }
+
+        return 0;
+    },
+
+    'suppressions:add' => static function (array $args) use ($app): int {
+        [$email, $reason] = $args + [null, 'manual'];
+        if ($email === null) {
+            fwrite(STDERR, "Usage: suppressions:add EMAIL [reason]\n");
+
+            return 64;
+        }
+        $app->container()->get(SuppressionRepository::class)->suppress($email, $reason);
+        echo "Suppressed {$email} ({$reason}).\n";
+
+        return 0;
+    },
+
+    'suppressions:remove' => static function (array $args) use ($app): int {
+        $app->container()->get(SuppressionRepository::class)->remove($args[0] ?? '');
+        echo "Removed {$args[0]} from suppressions.\n";
+
+        return 0;
+    },
+
     'task:enqueue' => static function (array $args) use ($app): int {
         [$type, $category, $payloadJson] = $args + [null, 'discretionary', '{}'];
         if ($type === null) {
@@ -145,7 +215,12 @@ $commands = [
     // interval the host allows. Safe to invoke concurrently; overlapping runs no-op.
     'queue:work' => static function () use ($app): int {
         $pdo = $app->container()->get(PDO::class);
-        $handlers = [new PruneActivityLogHandler($pdo), $app->container()->get(ReconcileOrdersHandler::class)];
+        $handlers = [
+            new PruneActivityLogHandler($pdo),
+            $app->container()->get(ReconcileOrdersHandler::class),
+            $app->container()->get(SendOutboundMailHandler::class),
+            $app->container()->get(IngestMailHandler::class),
+        ];
         $dispatcher = new Dispatcher(
             $pdo,
             $app->container()->get(TaskQueue::class),
@@ -206,7 +281,7 @@ $commands = [
 
         try {
             $pdo = $app->container()->get(PDO::class);
-            foreach (['products', 'ledger_entries', 'tasks', 'activity_log', 'operational_settings', 'orders', 'order_reversals', 'checkout_rate_limits'] as $table) {
+            foreach (['products', 'ledger_entries', 'tasks', 'activity_log', 'operational_settings', 'orders', 'order_reversals', 'checkout_rate_limits', 'contacts', 'conversations', 'messages', 'suppressions'] as $table) {
                 $pdo->query("SELECT 1 FROM {$table} LIMIT 0");
             }
         } catch (Throwable $error) {
@@ -227,6 +302,14 @@ $commands = [
             $expectedPrefix = $environment === 'production' ? '/^(sk|rk)_live_/' : '/^(sk|rk)_test_/';
             if (!preg_match($expectedPrefix, $key) || !str_starts_with((string) $app->config('commerce.stripe_webhook_secret'), 'whsec_')) {
                 $failures[] = 'Checkout is enabled but Stripe is not configured for this environment.';
+            }
+        }
+
+        if ($app->config('communications.outbound_enabled')) {
+            try {
+                $app->container()->get(Mailer::class)->check();
+            } catch (Throwable $error) {
+                $failures[] = 'Outbound mail is enabled but not deliverable: ' . $error->getMessage();
             }
         }
 
