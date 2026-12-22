@@ -1,0 +1,214 @@
+<?php
+
+declare(strict_types=1);
+
+/**
+ * Exercises Phase 2 commerce against the real ljholiday database and a loopback Stripe
+ * Checkout fixture (no network access, no real Stripe account). Covers: Checkout Session
+ * creation, immediate post-redirect confirmation, signed webhook fulfillment, a refund
+ * reversal, protected download delivery, and checkout rate limiting. Test-tagged rows are
+ * removed again; nothing here touches the shelfpress product or real credentials.
+ */
+
+$fixtureDir = sys_get_temp_dir() . '/ljholiday-commerce-test-' . bin2hex(random_bytes(8));
+mkdir($fixtureDir);
+file_put_contents($fixtureDir . '/amount_cents', '500');
+file_put_contents($fixtureDir . '/currency', 'usd');
+
+$port = null;
+for ($attempt = 0; $attempt < 20 && $port === null; $attempt++) {
+    $socket = @stream_socket_server('tcp://127.0.0.1:0', $errno, $errstr);
+    if ($socket !== false) {
+        $name = stream_socket_get_name($socket, false);
+        $port = (int) substr($name, strrpos($name, ':') + 1);
+        fclose($socket);
+    }
+}
+if ($port === null) {
+    fwrite(STDERR, "Could not find a free loopback port for the Stripe fixture.\n");
+    exit(1);
+}
+
+$fixtureProcess = proc_open(
+    ['php', '-S', "127.0.0.1:{$port}", '-t', __DIR__ . '/fixtures', __DIR__ . '/fixtures/stripe-server.php'],
+    [1 => ['file', '/dev/null', 'w'], 2 => ['file', '/dev/null', 'w']],
+    $pipes,
+    null,
+    ['LJHOLIDAY_FIXTURE_DIR' => $fixtureDir],
+);
+if (!is_resource($fixtureProcess)) {
+    fwrite(STDERR, "Could not start the Stripe fixture server.\n");
+    exit(1);
+}
+
+$deadline = microtime(true) + 5;
+while (microtime(true) < $deadline && !@fsockopen('127.0.0.1', $port)) {
+    usleep(50_000);
+}
+
+$_ENV['CHECKOUT_ENABLED'] = 'true';
+$_ENV['STRIPE_SECRET_KEY'] = 'sk_test_fixture';
+$_ENV['STRIPE_WEBHOOK_SECRET'] = 'whsec_fixture';
+$_ENV['STRIPE_MOCK_URL'] = "http://127.0.0.1:{$port}";
+
+use LjHoliday\App\Business\LedgerRepository;
+use LjHoliday\App\Business\ProductRepository;
+use LjHoliday\App\Commerce\CheckoutService;
+use LjHoliday\App\Commerce\FulfillmentService;
+use LjHoliday\App\Commerce\OrderRepository;
+use LjHoliday\App\Controller\OrderController;
+use LjHoliday\App\Controller\StripeWebhookController;
+use LjHoliday\Framework\Http\Request;
+
+$app = require dirname(__DIR__) . '/bootstrap/app.php';
+$pdo = $app->container()->get(PDO::class);
+
+$failures = [];
+$check = static function (bool $condition, string $message) use (&$failures): void {
+    if (!$condition) {
+        $failures[] = $message;
+    }
+};
+
+$slug = 'test-phase2-digital';
+$downloadFile = dirname(__DIR__) . '/storage/products/test-phase2-widget.txt';
+$downloadContents = "LJHoliday Phase 2 fixture download.\n";
+
+// Only database/file state is cleaned both before (in case a prior run was interrupted) and
+// after. The fixture process and its directory belong solely to this run and are torn down
+// once, at the very end -- never before the test has used them.
+$cleanupData = static function () use ($pdo, $slug, $downloadFile): void {
+    $productId = $pdo->prepare('SELECT id FROM products WHERE slug = ?');
+    $productId->execute([$slug]);
+    $id = $productId->fetchColumn();
+    if ($id !== false) {
+        $pdo->prepare('DELETE r FROM order_reversals r JOIN orders o ON o.id = r.order_id WHERE o.product_id = ?')->execute([$id]);
+        $pdo->prepare('DELETE FROM orders WHERE product_id = ?')->execute([$id]);
+        $pdo->prepare('DELETE FROM ledger_entries WHERE product_id = ?')->execute([$id]);
+        $pdo->prepare('DELETE FROM products WHERE id = ?')->execute([$id]);
+    }
+    $pdo->prepare('DELETE FROM checkout_rate_limits WHERE hour_start = ?')->execute([gmdate('Y-m-d H:00:00')]);
+
+    if (is_file($downloadFile)) {
+        unlink($downloadFile);
+    }
+};
+$cleanup = static function () use ($cleanupData, $fixtureProcess, $fixtureDir): void {
+    $cleanupData();
+    if (is_resource($fixtureProcess)) {
+        proc_terminate($fixtureProcess);
+        proc_close($fixtureProcess);
+    }
+    array_map('unlink', glob($fixtureDir . '/*') ?: []);
+    @rmdir($fixtureDir);
+};
+
+$cleanupData();
+
+try {
+    @mkdir(dirname($downloadFile), 0775, true);
+    file_put_contents($downloadFile, $downloadContents);
+
+    $products = new ProductRepository($pdo);
+    $products->create($slug, 'Test Digital Widget', 'digital', [
+        'stripe_price_id' => 'price_fixture',
+        'amount_cents' => 500,
+        'currency' => 'usd',
+        'download_path' => 'test-phase2-widget.txt',
+    ]);
+    $products->publish($slug);
+    $product = $products->find($slug);
+
+    $orders = new OrderRepository($pdo);
+    $checkout = $app->container()->get(CheckoutService::class);
+    $fulfillment = $app->container()->get(FulfillmentService::class);
+    $ledger = new LedgerRepository($pdo);
+
+    // --- Checkout Session creation ---
+    $checkoutUrl = $checkout->create($product, '127.0.0.1');
+    $check(str_starts_with($checkoutUrl, "http://127.0.0.1:{$port}/fixture-checkout/cs_test_ljholiday"), 'checkout creates a Session on the configured Stripe price and returns its URL');
+
+    $orderA = $pdo->query('SELECT * FROM orders ORDER BY id DESC LIMIT 1')->fetch();
+    $check($orderA['product_id'] === $product['id'], 'the order is attributed to the product being purchased');
+
+    // --- Immediate post-redirect confirmation (buyer lands on the success_url) ---
+    touch($fixtureDir . '/' . $orderA['session_id'] . '.paid');
+    $status = $fulfillment->fulfillFromSession($orderA['session_id']);
+    $check($status === 'paid', 'fulfilling a completed session returns "paid"');
+    $again = $fulfillment->fulfillFromSession($orderA['session_id']);
+    $check($again === 'paid', 'fulfilling an already-paid session is still "paid", not an error');
+
+    $revenueRows = $pdo->prepare('SELECT COUNT(*) FROM ledger_entries WHERE product_id = ? AND entry_type = ?');
+    $revenueRows->execute([$product['id'], 'revenue']);
+    $check((int) $revenueRows->fetchColumn() === 1, 'replaying fulfillment does not record revenue twice');
+
+    // --- Protected download ---
+    $orderController = $app->container()->get(OrderController::class);
+    $orderA = $orders->find((int) $orderA['id']);
+    $download = $orderController->download(new Request('GET', "/orders/{$orderA['access_key']}/download"), $orderA['access_key']);
+    $check($download->status() === 200 && $download->body() === $downloadContents, 'a paid order can download its product file');
+    $check(str_contains($download->headers()['Content-Disposition'] ?? '', 'test-phase2-widget.txt'), 'the download is served as an attachment');
+
+    // --- Signed webhook fulfillment, for a second order ---
+    $checkout->create($product, '127.0.0.1');
+    $orderB = $pdo->query('SELECT * FROM orders ORDER BY id DESC LIMIT 1')->fetch();
+    touch($fixtureDir . '/' . $orderB['session_id'] . '.paid');
+
+    $webhook = $app->container()->get(StripeWebhookController::class);
+    $post = static function (array $event) use ($webhook): \LjHoliday\Framework\Http\Response {
+        $payload = json_encode($event, JSON_THROW_ON_ERROR);
+        $timestamp = time();
+        $signature = hash_hmac('sha256', "{$timestamp}.{$payload}", 'whsec_fixture');
+
+        return $webhook->handle(new Request('POST', '/stripe/webhook', [], [], ['stripe-signature' => "t={$timestamp},v1={$signature}"], $payload));
+    };
+
+    $response = $post(['id' => 'evt_1', 'type' => 'checkout.session.completed', 'data' => ['object' => ['id' => $orderB['session_id']]]]);
+    $check($response->status() === 204, 'a validly signed Checkout webhook is accepted');
+    $orderB = $orders->find((int) $orderB['id']);
+    $check($orderB['paid_at'] !== null, 'the webhook fulfilled the order');
+
+    // --- Invalid signature is rejected ---
+    $tamperedResponse = $webhook->handle(new Request('POST', '/stripe/webhook', [], [], ['stripe-signature' => 't=1,v1=not-a-real-signature'], '{}'));
+    $check($tamperedResponse->status() === 400, 'an invalid webhook signature is rejected');
+
+    // --- Refund reverses the first order's revenue ---
+    $refundEvent = ['id' => 'evt_2', 'type' => 'charge.refunded', 'data' => ['object' => ['payment_intent' => $orderA['payment_intent']]]];
+    $check($post($refundEvent)->status() === 204, 'a refund webhook is accepted');
+    $check($post($refundEvent)->status() === 204, 'replaying the same refund webhook is still accepted');
+
+    $expenseRows = $pdo->prepare('SELECT COUNT(*) FROM ledger_entries WHERE product_id = ? AND entry_type = ?');
+    $expenseRows->execute([$product['id'], 'expense']);
+    $check((int) $expenseRows->fetchColumn() === 1, 'a replayed refund webhook records the reversal only once');
+
+    $afterRefund = $orders->findByAccessKey($orderA['access_key']);
+    $check($afterRefund['reversal_reason'] === 'refunded', 'the order shows its reversal reason');
+    $blockedDownload = $orderController->download(new Request('GET', "/orders/{$afterRefund['access_key']}/download"), $afterRefund['access_key']);
+    $check($blockedDownload->status() === 404, 'a refunded order can no longer be downloaded');
+
+    $totals = $ledger->totalsByProduct();
+    $row = current(array_filter($totals, static fn (array $r) => $r['slug'] === $slug));
+    $check($row !== false && $row['revenue_cents'] === 1000 && $row['expense_cents'] === 500 && $row['net_cents'] === 500, 'net revenue correctly nets the refunded order against the two sales');
+
+    // --- Checkout rate limiting ---
+    $limited = false;
+    for ($i = 0; $i < 25; $i++) {
+        try {
+            $checkout->create($product, '127.0.0.1');
+        } catch (DomainException) {
+            $limited = true;
+
+            break;
+        }
+    }
+    $check($limited, 'checkout is rate-limited per remote address');
+} finally {
+    $cleanup();
+}
+
+if ($failures !== []) {
+    fwrite(STDERR, implode(PHP_EOL, $failures) . PHP_EOL);
+    exit(1);
+}
+
+fwrite(STDOUT, "Commerce tests passed.\n");

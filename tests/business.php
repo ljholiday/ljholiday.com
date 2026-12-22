@@ -14,6 +14,7 @@ use LjHoliday\App\Business\OperationalSettings;
 use LjHoliday\App\Business\ProductRepository;
 use LjHoliday\App\Database\Migrator;
 use LjHoliday\App\Tasks\Dispatcher;
+use LjHoliday\App\Tasks\Handlers\ReconcileOrdersHandler;
 use LjHoliday\App\Tasks\TaskHandler;
 use LjHoliday\App\Tasks\TaskQueue;
 
@@ -103,32 +104,42 @@ try {
         }
     };
 
+    // The real recurring commerce task shares this table; give it its real handler so it
+    // keeps running quietly instead of registering as a spurious "no handler" failure here.
+    $reconcileHandler = $app->container()->get(ReconcileOrdersHandler::class);
+    $myTasks = static fn (?string $status = null) => array_values(array_filter(
+        $queue->all($status),
+        static fn (array $t) => in_array($t['task_type'], [$taskOkType, $taskFailType], true),
+    ));
+
     $queue->enqueue($taskOkType, [], 'discretionary');
-    $dispatcher = new Dispatcher($pdo, $queue, $settings, $activity, [$taskOkType => $okHandler]);
-    $result = $dispatcher->run();
-    $check($result['ran'] === 1 && $result['failed'] === 0, 'a task with a registered handler runs to completion');
+    $dispatcher = new Dispatcher($pdo, $queue, $settings, $activity, [
+        $taskOkType => $okHandler,
+        $reconcileHandler->type() => $reconcileHandler,
+    ]);
+    $dispatcher->run();
     $check($okHandler->calls === 1, 'the matching handler is invoked exactly once');
-    $check($queue->all('done') !== [] && $queue->all('done')[0]['task_type'] === $taskOkType, 'a completed task is marked done');
+    $check($myTasks('done') !== [] && $myTasks('done')[0]['task_type'] === $taskOkType, 'a completed task is marked done');
 
     // A task with no registered handler must fail immediately and surface for owner attention.
     $failedTaskId = $queue->enqueue($taskFailType, [], 'fulfillment');
-    $result = $dispatcher->run();
-    $check($result['failed'] === 1, 'a task with no handler fails rather than retrying forever');
+    $dispatcher->run();
+    $check($myTasks('failed') !== [], 'a task with no handler fails rather than retrying forever');
     $attention = array_filter($activity->pendingOwnerAttention(), static fn (array $e) => (int) $e['subject_id'] === $failedTaskId);
     $check($attention !== [], 'a permanently failed task is flagged for owner attention');
 
     // Suspension holds discretionary work but must not block fulfillment of existing obligations.
     $settings->suspend();
     $discretionaryId = $queue->enqueue($taskOkType, [], 'discretionary');
-    $fulfillmentId = $queue->enqueue($taskOkType, [], 'fulfillment');
+    $queue->enqueue($taskOkType, [], 'fulfillment');
     $okHandler->calls = 0;
     $dispatcher->run();
-    $pending = array_column($queue->all('pending'), 'status', 'id');
+    $pending = array_column($myTasks('pending'), 'status', 'id');
     $check(($pending[$discretionaryId] ?? null) === 'pending', 'suspension leaves discretionary tasks pending');
     $check($okHandler->calls === 1, 'suspension still runs fulfillment tasks');
     $settings->resume();
     $dispatcher->run();
-    $check($queue->all('pending') === [], 'resuming drains the held discretionary task');
+    $check($myTasks('pending') === [], 'resuming drains the held discretionary task');
 } finally {
     $cleanup();
 }
