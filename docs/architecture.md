@@ -536,6 +536,55 @@ research-budget reservation, the `research_enabled`/`publication_enabled`
 gates, and `StripeGateway`'s live/test-mode enforcement) and by
 `composer test:e2e`, both against the real `ljholiday` database.
 
+## Phase 8 — Admin dashboard authentication (implemented)
+
+A private, single-owner login at `/admin/login`, gating every `/admin*`
+route. No admin dashboard content exists yet beyond a placeholder landing
+page proving the protected route works end to end — the financial,
+activity, commerce, infrastructure and controls views, and the owner
+email-notification system, are separate, later work.
+
+- **Isolation.** `AdminAuthMiddleware` is the application's one piece of
+  global middleware (`Application::middleware()`, previously unused). It
+  acts only on paths starting with `/admin`; every other request —
+  including the entire public storefront, which has no session or login
+  concept of its own — passes through untouched and never starts a
+  session.
+- **Credential.** `ADMIN_PASSWORD_HASH` (`.env`) holds only
+  `password_hash()` output, never the plaintext password. A blank hash
+  fails every login attempt — the correct, fail-closed default before this
+  is provisioned. `preflight` rejects a configured hash that does not look
+  like real bcrypt/argon2 output, to catch the password itself being pasted
+  in by mistake.
+- **Session.** `AdminSession` wraps native PHP sessions: a dedicated cookie
+  (`ljholiday_admin_session`, path `/admin`, `HttpOnly`, `SameSite=Strict`,
+  `Secure` when `APP_ENV=production`), a session-bound CSRF token verified
+  on every POST, session id and token regeneration on login, and both idle
+  (`ADMIN_SESSION_IDLE_MINUTES`, default 30) and absolute
+  (`ADMIN_SESSION_ABSOLUTE_HOURS`, default 12) expiration, either of which
+  logs the session out exactly as `logout()` would.
+- **Rate limiting.** `LoginAttemptRepository` records every attempt
+  (success and failure) against the real client address in
+  `admin_login_attempts` (migration 013) and refuses further attempts —
+  including a correct password — once `ADMIN_LOGIN_MAX_ATTEMPTS` failures
+  (default 5) land within the trailing `ADMIN_LOGIN_LOCKOUT_MINUTES`
+  (default 15). The table prunes rows older than 24 hours on every write;
+  deliberately no separate scheduled task for a table this small and
+  self-bounding.
+- **No accounts system.** One owner, one password, no roles, no additional
+  authentication factor, no external dependency — by explicit instruction,
+  not an oversight.
+
+Tested by `composer test:admin-auth`, the one suite that drives a real
+local HTTP server running the actual application rather than calling
+`$app->handle()` in-process — PHP's native session and cookie handling
+only behaves faithfully across genuine HTTP requests. Covers unauthenticated
+redirect, CSRF rejection (missing and wrong token), a wrong password, rate
+limiting (the configured number of tries are each checked normally; the
+next attempt after that many failures is locked out, including a correct
+password), successful login and dashboard access, CSRF-token rotation on
+login, explicit logout, and idle-session expiration.
+
 ## Operating authority
 
 `operational_settings.suspended` is the global switch: `bin/console suspend`

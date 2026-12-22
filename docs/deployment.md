@@ -62,7 +62,9 @@ to actually resolve to a usable, priced provider — checked through
 configured via the legacy `AI_*` keys or the per-tier `MODEL_FRONTIER_*`
 ones; a non-test Stripe key requires `COMMERCE_LIVE_AUTHORIZED`), that
 every table the application relies on actually exists (including
-`administrative_expenses`), that
+`administrative_expenses` and `admin_login_attempts`), that a configured
+`ADMIN_PASSWORD_HASH` actually looks like `password_hash()` output rather
+than a plaintext password pasted in by mistake, that
 `PAGE_FETCHER_ALLOW_PRIVATE_HOSTS` (test-only; disables research
 page-retrieval's SSRF protection) is not set, and exits non-zero on the
 first problem found.
@@ -306,6 +308,12 @@ start spending, start publishing) only they can make.
   `bin/console stripe:verify` to confirm the added permissions actually
   took. Shelfpress itself is never modified, queried or required for this,
   and the sweep remains a read-only search of Stripe's own records.
+- [ ] **Admin dashboard login:** a real owner password, hashed with
+  `php -r "echo password_hash('your password', PASSWORD_DEFAULT);"` and
+  the output (never the plaintext) set as `ADMIN_PASSWORD_HASH`. Nothing
+  else to provision — session, CSRF, rate limiting and expiration are all
+  already in place and need no credential of their own. Leave it blank to
+  keep the dashboard unreachable.
 - [ ] **Backups.** A `backups/` directory (or equivalent) outside the web
   root, writable by the deployment user, with the dump command in Section 3
   actually run before every migration.

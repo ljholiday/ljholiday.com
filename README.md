@@ -20,6 +20,7 @@ composer test:communications
 composer test:agent
 composer test:model-router
 composer test:administrative-expenses
+composer test:admin-auth
 composer test:shelfpress
 composer test:e2e
 ```
@@ -224,6 +225,35 @@ own `$context` — the model drafts content, never picks who it goes to.
   lifecycle and its sub-cent precision, the ceiling-check integration in
   `AgentService`, and both CLI commands end to end against a real loopback
   fixture.
+
+## Admin dashboard authentication
+
+- A single-owner password login at `/admin/login`, gating every `/admin*`
+  route (`AdminAuthMiddleware`, global middleware, acts only on that path
+  prefix). The password is never stored: only its `password_hash()` output,
+  in `ADMIN_PASSWORD_HASH`. No accounts system, no roles, no additional
+  authentication factor and no external dependency — just this one password.
+- `AdminSession` wraps native PHP sessions in a dashboard-only cookie
+  (`ljholiday_admin_session`, path `/admin`, `HttpOnly`, `SameSite=Strict`,
+  `Secure` in production), mints and verifies a session-bound CSRF token on
+  every state-changing request, regenerates the session id and token on
+  login, and expires a session that has been idle past
+  `ADMIN_SESSION_IDLE_MINUTES` or alive past `ADMIN_SESSION_ABSOLUTE_HOURS`
+  (both configurable, default 30 minutes / 12 hours) exactly as if it had
+  been explicitly logged out.
+- `LoginAttemptRepository` records every login attempt (success and
+  failure) against the real client address in `admin_login_attempts`, and
+  rate-limits further attempts once `ADMIN_LOGIN_MAX_ATTEMPTS` failures
+  (default 5) land within the trailing `ADMIN_LOGIN_LOCKOUT_MINUTES`
+  (default 15) — a lockout that blocks the *correct* password too, not just
+  wrong guesses. The table prunes its own rows older than 24 hours on every
+  write; no separate scheduled task is needed for it.
+- `composer test:admin-auth` drives a real local HTTP server running the
+  actual application (the only suite that does, since PHP's native session
+  and cookie handling only behaves faithfully across genuine HTTP requests,
+  unlike every other suite's in-process `$app->handle()` calls) through
+  login, CSRF rejection, rate-limit lockout, successful login, CSRF-token
+  rotation, logout, and idle-session expiration.
 
 ## Commercial research and customer acquisition
 
