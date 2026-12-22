@@ -6,6 +6,7 @@
         "php": "^8.2",
         "ext-curl": "*",
         "ext-pdo_mysql": "*",
+        "phpoffice/phpspreadsheet": "^5.13",
         "psr/container": "^2.0",
         "stripe/stripe-php": "^19.0",
         "vlucas/phpdotenv": "^5.6"
