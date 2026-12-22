@@ -15,6 +15,7 @@ composer install
 php bin/console migrate:up
 composer test
 composer test:business
+composer test:commerce
 ```
 
 The web document root must be `public/`. Application routes live in `routes/web.php`.
@@ -27,6 +28,7 @@ The web document root must be `public/`. Application routes live in `routes/web.
   - `src/App/Database/` — the PDO connection factory and SQL migration runner.
   - `src/App/Business/` — the product registry, transaction ledger, activity log and operational settings.
   - `src/App/Tasks/` — the persistent task queue and its dispatcher.
+  - `src/App/Commerce/` — Stripe Checkout, order fulfillment and refund/dispute handling.
 - `config/config.php` is the only code that reads deployment environment values.
 - `templates/` contains server-rendered views.
 - `migrations/` holds numbered, checksummed SQL files applied by `bin/console migrate:up`.
@@ -50,6 +52,32 @@ persistent task queue, all in the `ljholiday` MariaDB database.
 - `bin/console activity:attention` — decisions and failures awaiting the owner.
 - `bin/console preflight` — verifies PHP, the database schema and configuration
   before relying on an environment.
+
+## Commerce (Phase 2)
+
+A `digital` product sells through Stripe Checkout. Its `metadata` carries
+`stripe_price_id`, `amount_cents`, `currency` and a `download_path` relative
+to `storage/products/` (outside the web root; `bin/console product:create`
+sets this metadata as JSON). Visiting its slug renders a buy page that posts
+to `/buy/{slug}`.
+
+- `CheckoutService` creates the Checkout Session and a provisional order,
+  rate-limited per remote address.
+- `/stripe/webhook` verifies the signature and calls `FulfillmentService`,
+  which records a `ledger_entries` revenue row keyed by `payment_intent` (a
+  replayed webhook is a no-op, never a duplicate). The order's own page also
+  confirms payment immediately on the buyer's return from Stripe, without
+  waiting for the webhook.
+- A refund or dispute webhook records a full reversal: a ledger expense row
+  and an `order_reversals` entry; a reversed order can no longer be
+  downloaded.
+- `orders.reconcile` is a self-perpetuating task (see Phase 1's queue) that
+  re-checks any order whose Checkout redirect or webhook never confirmed
+  payment — the "fulfillment retry" for commerce.
+- `bin/console order:list` — read-only order/financial diagnostics.
+- `composer test:commerce` runs the full Checkout → fulfillment → webhook →
+  refund → download cycle against a loopback Stripe fixture
+  (`tests/fixtures/stripe-server.php`); it never touches a real Stripe account.
 
 ## Adding a page
 
