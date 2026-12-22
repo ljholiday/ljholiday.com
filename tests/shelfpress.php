@@ -1,0 +1,202 @@
+<?php
+
+declare(strict_types=1);
+
+/**
+ * Exercises Phase 5's Shelfpress reconciliation against the real ljholiday database and a
+ * loopback Stripe fixture (no network access, no real Stripe account, and no connection at all
+ * to the real Shelfpress application or its database). Fixture payment intents are written
+ * directly as files, standing in for transactions Shelfpress already created in Stripe:
+ * LJHoliday only ever reads them. Covers: identifying a Shelfpress transaction by its existing
+ * metadata, recording revenue/fee/refund history idempotently, ignoring a transaction that is
+ * not Shelfpress's, the scheduled sweep's watermark, and excluding Shelfpress's reconciled
+ * history from the agent's own operating-capital ceiling.
+ */
+
+$fixtureDir = sys_get_temp_dir() . '/ljholiday-shelfpress-test-' . bin2hex(random_bytes(8));
+mkdir($fixtureDir);
+
+$port = null;
+for ($attempt = 0; $attempt < 20 && $port === null; $attempt++) {
+    $socket = @stream_socket_server('tcp://127.0.0.1:0', $errno, $errstr);
+    if ($socket !== false) {
+        $name = stream_socket_get_name($socket, false);
+        $port = (int) substr($name, strrpos($name, ':') + 1);
+        fclose($socket);
+    }
+}
+if ($port === null) {
+    fwrite(STDERR, "Could not find a free loopback port for the Stripe fixture.\n");
+    exit(1);
+}
+
+$fixtureProcess = proc_open(
+    ['php', '-S', "127.0.0.1:{$port}", '-t', __DIR__ . '/fixtures', __DIR__ . '/fixtures/stripe-server.php'],
+    [1 => ['file', '/dev/null', 'w'], 2 => ['file', '/dev/null', 'w']],
+    $pipes,
+    null,
+    ['LJHOLIDAY_FIXTURE_DIR' => $fixtureDir],
+);
+if (!is_resource($fixtureProcess)) {
+    fwrite(STDERR, "Could not start the Stripe fixture server.\n");
+    exit(1);
+}
+
+$deadline = microtime(true) + 5;
+while (microtime(true) < $deadline && !@fsockopen('127.0.0.1', $port)) {
+    usleep(50_000);
+}
+
+$_ENV['CHECKOUT_ENABLED'] = 'true';
+$_ENV['STRIPE_SECRET_KEY'] = 'sk_test_fixture';
+$_ENV['STRIPE_WEBHOOK_SECRET'] = 'whsec_fixture';
+$_ENV['STRIPE_MOCK_URL'] = "http://127.0.0.1:{$port}";
+
+use LjHoliday\App\Business\ActivityLog;
+use LjHoliday\App\Business\LedgerRepository;
+use LjHoliday\App\Business\OperationalSettings;
+use LjHoliday\App\Commerce\ShelfpressReconciliationService;
+use LjHoliday\App\Tasks\Dispatcher;
+use LjHoliday\App\Tasks\Handlers\ReconcileShelfpressHandler;
+use LjHoliday\App\Tasks\TaskQueue;
+
+$app = require dirname(__DIR__) . '/bootstrap/app.php';
+$pdo = $app->container()->get(PDO::class);
+
+$failures = [];
+$check = static function (bool $condition, string $message) use (&$failures): void {
+    if (!$condition) {
+        $failures[] = $message;
+    }
+};
+
+$writeIntent = static function (array $overrides) use ($fixtureDir): array {
+    $intent = array_replace_recursive([
+        'id' => 'pi_shelfpress' . bin2hex(random_bytes(6)),
+        'object' => 'payment_intent',
+        'status' => 'succeeded',
+        'currency' => 'usd',
+        'created' => time(),
+        'metadata' => ['store_product' => 'shelfpress_offline_v1', 'order_id' => '1'],
+        'latest_charge' => [
+            'object' => 'charge',
+            'amount' => 1900,
+            'amount_refunded' => 0,
+            'disputed' => false,
+            'balance_transaction' => ['object' => 'balance_transaction', 'fee' => 85, 'net' => 1815],
+        ],
+    ], $overrides);
+    file_put_contents($fixtureDir . '/' . $intent['id'] . '.json', json_encode($intent, JSON_THROW_ON_ERROR));
+
+    return $intent;
+};
+
+$settings = $app->container()->get(OperationalSettings::class);
+$originalTotalCapital = $settings->get('total_operating_capital_cents', '0');
+$originalWatermark = $settings->get('shelfpress_reconciled_until', '0');
+
+$cleanupData = static function () use ($pdo): void {
+    $pdo->prepare("DELETE FROM ledger_entries WHERE external_reference LIKE 'shelfpress:%'")->execute();
+};
+$cleanup = static function () use (
+    $cleanupData, $fixtureDir, $fixtureProcess, $settings, $originalTotalCapital, $originalWatermark,
+): void {
+    $cleanupData();
+    $settings->set('total_operating_capital_cents', (string) $originalTotalCapital);
+    $settings->set('shelfpress_reconciled_until', (string) $originalWatermark);
+
+    if (is_resource($fixtureProcess)) {
+        proc_terminate($fixtureProcess);
+        proc_close($fixtureProcess);
+    }
+    array_map('unlink', glob($fixtureDir . '/*') ?: []);
+    @rmdir($fixtureDir);
+};
+
+$cleanupData();
+
+try {
+    $reconciliation = $app->container()->get(ShelfpressReconciliationService::class);
+    $ledger = $app->container()->get(LedgerRepository::class);
+
+    // --- A Shelfpress transaction is identified by its existing metadata alone ---
+    $intent = $writeIntent([]);
+    $matched = $reconciliation->reconcileOne($intent['id']);
+    $check($matched === true, 'a payment intent tagged store_product=shelfpress_offline_v1 is recognized as Shelfpress\'s');
+
+    $revenueRow = $pdo->prepare("SELECT * FROM ledger_entries WHERE external_reference = ?");
+    $revenueRow->execute(['shelfpress:' . $intent['id']]);
+    $revenue = $revenueRow->fetch();
+    $check($revenue !== false && (int) $revenue['amount_cents'] === 1900 && $revenue['entry_type'] === 'revenue' && $revenue['source'] === 'shelfpress', 'the gross charge is recorded as Shelfpress-sourced revenue');
+    $check($revenue !== false && $revenue['product_id'] === null, 'a Shelfpress sale is attributed to no LJHoliday product -- no competing record is created');
+
+    $feeRow = $pdo->prepare("SELECT * FROM ledger_entries WHERE external_reference = ?");
+    $feeRow->execute(['shelfpress:' . $intent['id'] . ':fee']);
+    $fee = $feeRow->fetch();
+    $check($fee !== false && (int) $fee['amount_cents'] === 85 && $fee['entry_type'] === 'expense', 'the Stripe processing fee is recorded as a separate expense');
+
+    // --- Idempotent: reconciling the same payment intent again never double-counts ---
+    $reconciliation->reconcileOne($intent['id']);
+    $recount = $pdo->prepare("SELECT COUNT(*) FROM ledger_entries WHERE external_reference = ?");
+    $recount->execute(['shelfpress:' . $intent['id']]);
+    $check((int) $recount->fetchColumn() === 1, 'reconciling the same transaction twice never duplicates its revenue entry');
+
+    // --- A refund/dispute is recorded as its own expense ---
+    $refundedIntent = $writeIntent(['id' => 'pi_shelfpress' . bin2hex(random_bytes(6)), 'latest_charge' => ['amount_refunded' => 1900]]);
+    $reconciliation->reconcileOne($refundedIntent['id']);
+    $refundRow = $pdo->prepare("SELECT * FROM ledger_entries WHERE external_reference = ?");
+    $refundRow->execute(['shelfpress:' . $refundedIntent['id'] . ':refund']);
+    $refund = $refundRow->fetch();
+    $check($refund !== false && (int) $refund['amount_cents'] === 1900 && $refund['entry_type'] === 'expense', 'a refunded Shelfpress charge is recorded as a reversal expense');
+
+    // --- A transaction that is not Shelfpress's is never reconciled ---
+    $foreignIntent = $writeIntent(['id' => 'pi_shelfpress' . bin2hex(random_bytes(6)), 'metadata' => ['store_product' => 'something_else']]);
+    $notMatched = $reconciliation->reconcileOne($foreignIntent['id']);
+    $check($notMatched === false, 'a payment intent without Shelfpress\'s metadata is left alone');
+    $foreignRow = $pdo->prepare("SELECT * FROM ledger_entries WHERE external_reference = ?");
+    $foreignRow->execute(['shelfpress:' . $foreignIntent['id']]);
+    $check($foreignRow->fetch() === false, 'no ledger entry is created for a non-Shelfpress transaction');
+
+    // --- The scheduled sweep finds only transactions created after its watermark ---
+    // Isolated from the fixture files the steps above already wrote.
+    array_map('unlink', glob($fixtureDir . '/pi_*.json') ?: []);
+    $settings->set('shelfpress_reconciled_until', (string) (time() - 60));
+    $sweepIntent = $writeIntent(['id' => 'pi_shelfpress' . bin2hex(random_bytes(6)), 'created' => time()]);
+    $staleIntent = $writeIntent(['id' => 'pi_shelfpress' . bin2hex(random_bytes(6)), 'created' => time() - 3600]);
+    $found = $reconciliation->reconcileRecent(time() - 60);
+    $check($found === 1, 'the sweep finds only transactions created after its watermark');
+    $staleRow = $pdo->prepare("SELECT * FROM ledger_entries WHERE external_reference = ?");
+    $staleRow->execute(['shelfpress:' . $staleIntent['id']]);
+    $check($staleRow->fetch() === false, 'a transaction older than the watermark is left for a prior sweep to have already handled');
+
+    // --- The self-perpetuating handler advances its watermark and re-enqueues its own next run ---
+    $queue = $app->container()->get(TaskQueue::class);
+    $activity = $app->container()->get(ActivityLog::class);
+    $shelfpressHandler = $app->container()->get(ReconcileShelfpressHandler::class);
+    $dispatcher = new Dispatcher($pdo, $queue, $settings, $activity, [$shelfpressHandler->type() => $shelfpressHandler]);
+    $pdo->exec("UPDATE tasks SET run_at = NOW() WHERE task_type = 'shelfpress.reconcile' AND status = 'pending'");
+    $watermarkBefore = (int) $settings->get('shelfpress_reconciled_until', '0');
+    $dispatcher->run();
+    $watermarkAfter = (int) $settings->get('shelfpress_reconciled_until', '0');
+    $check($watermarkAfter >= $watermarkBefore, 'the scheduled sweep advances its watermark after running');
+    $pendingAfter = (int) $pdo->query("SELECT COUNT(*) FROM tasks WHERE task_type = 'shelfpress.reconcile' AND status = 'pending'")->fetchColumn();
+    $check($pendingAfter === 1, 'the scheduled sweep keeps exactly one pending successor, not a growing pile');
+
+    // --- Shelfpress's reconciled expenses never count against the agent's own operating-capital ceiling ---
+    array_map('unlink', glob($fixtureDir . '/pi_*.json') ?: []);
+    $beforeExcluding = $ledger->totalsExcludingSource('shelfpress')['expense_cents'];
+    $beforeOverall = $ledger->totals()['expense_cents'];
+    $bigRefund = $writeIntent(['id' => 'pi_shelfpress' . bin2hex(random_bytes(6)), 'latest_charge' => ['amount' => 500000, 'amount_refunded' => 500000, 'balance_transaction' => ['fee' => 0]]]);
+    $reconciliation->reconcileOne($bigRefund['id']); // a $5,000 refund -- far more than the $100 operating-capital cap
+    $check($ledger->totals()['expense_cents'] === $beforeOverall + 500000, 'the overall ledger does show the large Shelfpress refund');
+    $check($ledger->totalsExcludingSource('shelfpress')['expense_cents'] === $beforeExcluding, 'the same refund is excluded from the figure the agent\'s $100 operating-capital ceiling checks against');
+} finally {
+    $cleanup();
+}
+
+if ($failures !== []) {
+    fwrite(STDERR, implode(PHP_EOL, $failures) . PHP_EOL);
+    exit(1);
+}
+
+fwrite(STDOUT, "Shelfpress reconciliation tests passed.\n");

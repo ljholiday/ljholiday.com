@@ -60,5 +60,34 @@ if ($method === 'GET' && preg_match('~^/v1/checkout/sessions/(cs_test_ljholiday[
     }
 }
 
+// Stands in for Stripe's own PaymentIntents search/retrieve, for tests/shelfpress.php. Fixture
+// payment intents are written directly as pi_*.json files, simulating transactions Shelfpress
+// already created in Stripe -- LJHoliday only ever reads them, never creates them.
+if ($path === '/v1/payment_intents/search' && $method === 'GET') {
+    $query = (string) ($_GET['query'] ?? '');
+    preg_match('/created>(\d+)/', $query, $createdMatch);
+    $since = isset($createdMatch[1]) ? (int) $createdMatch[1] : 0;
+    $wantsShelfpress = str_contains($query, 'shelfpress_offline_v1');
+
+    $data = [];
+    foreach (glob($directory . '/pi_*.json') ?: [] as $file) {
+        $intent = json_decode((string) file_get_contents($file), true, flags: JSON_THROW_ON_ERROR);
+        $matchesProduct = ($intent['metadata']['store_product'] ?? '') === 'shelfpress_offline_v1';
+        if ($wantsShelfpress && $matchesProduct && $intent['status'] === 'succeeded' && $intent['created'] > $since) {
+            $data[] = $intent;
+        }
+    }
+    echo json_encode(['object' => 'search_result', 'data' => $data, 'has_more' => false, 'next_page' => null]);
+    exit;
+}
+
+if ($method === 'GET' && preg_match('~^/v1/payment_intents/(pi_[a-zA-Z0-9_]+)$~D', $path, $match)) {
+    $record = $directory . '/' . $match[1] . '.json';
+    if (is_file($record)) {
+        echo file_get_contents($record);
+        exit;
+    }
+}
+
 http_response_code(404);
 echo json_encode(['error' => ['message' => 'Unknown fixture route.']]);

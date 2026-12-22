@@ -21,7 +21,8 @@
         "test:business": "php tests/business.php",
         "test:commerce": "php tests/commerce.php",
         "test:communications": "php tests/communications.php",
-        "test:agent": "php tests/agent.php"
+        "test:agent": "php tests/agent.php",
+        "test:shelfpress": "php tests/shelfpress.php"
     },
     "config": {
         "sort-packages": true
