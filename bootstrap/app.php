@@ -3,8 +3,12 @@
 declare(strict_types=1);
 
 use Dotenv\Dotenv;
+use LjHoliday\App\Commerce\CheckoutService;
+use LjHoliday\App\Commerce\OrderRepository;
+use LjHoliday\App\Commerce\StripeGateway;
 use LjHoliday\App\Database\Connection;
 use LjHoliday\Framework\Application;
+use LjHoliday\Framework\Container\Container;
 
 define('BASE_PATH', dirname(__DIR__));
 
@@ -19,6 +23,16 @@ $app = new Application($config);
 $pdo = null;
 $app->container()->bind(PDO::class, static function () use (&$pdo, $config): PDO {
     return $pdo ??= Connection::make($config['database']);
+});
+$app->container()->singleton(StripeGateway::class, new StripeGateway($config['commerce']));
+$app->container()->bind(CheckoutService::class, static function (Container $c) use ($config): CheckoutService {
+    return new CheckoutService(
+        $c->get(PDO::class),
+        $c->get(StripeGateway::class),
+        $c->get(OrderRepository::class),
+        $config['app']['url'],
+        $config['commerce']['stripe_webhook_secret'],
+    );
 });
 
 (require BASE_PATH . '/routes/web.php')($app);
