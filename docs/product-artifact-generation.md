@@ -1,8 +1,11 @@
 # Product artifact generation — architecture proposal
 
-Status: **proposal, not implemented.** No code in this repository implements
-anything described here; this document exists to be reviewed and decided on
-before any of it is built.
+Status: **implemented** (phases 1-3 of section 11 below). The registry, the
+`markdown.text` and `spreadsheet.xlsx` generators, the `manufacturing_capabilities`
+context exposed to the reasoning agent, and the claims-matching/validation
+gates on `create_product` and `publish_product` all exist in this repository
+as described. Phase 4 (a third format) is deliberately not pursued without
+an actual commercial opportunity that needs it.
 
 ## 1. The problem
 
@@ -301,5 +304,5 @@ a mocked library call:
    format is actually needed, driven by an actual commercial opportunity
    that needs it, not in anticipation of one.
 
-Nothing in this phasing is implemented yet. This document is the proposal to
-review before any of it is built.
+Phases 1-3 are implemented. Phase 4 is not pursued without an actual
+commercial opportunity that needs a third format.
