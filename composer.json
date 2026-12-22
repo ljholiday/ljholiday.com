@@ -22,7 +22,8 @@
         "test:commerce": "php tests/commerce.php",
         "test:communications": "php tests/communications.php",
         "test:agent": "php tests/agent.php",
-        "test:shelfpress": "php tests/shelfpress.php"
+        "test:shelfpress": "php tests/shelfpress.php",
+        "test:e2e": "php tests/e2e.php"
     },
     "config": {
         "sort-packages": true

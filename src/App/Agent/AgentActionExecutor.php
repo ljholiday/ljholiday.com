@@ -234,7 +234,7 @@ final class AgentActionExecutor
     {
         $required = match ($productType) {
             'redirect' => ['url'],
-            'digital' => ['amount_cents', 'currency', 'download_path'],
+            'digital' => ['amount_cents', 'currency', 'download_path', 'stripe_price_id'],
             default => [],
         };
         foreach ($required as $key) {
