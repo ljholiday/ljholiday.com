@@ -3,6 +3,11 @@
 declare(strict_types=1);
 
 use Dotenv\Dotenv;
+use LjHoliday\App\Agent\AgentActionExecutor;
+use LjHoliday\App\Agent\AgentProposalRepository;
+use LjHoliday\App\Agent\AgentService;
+use LjHoliday\App\Agent\AnthropicProvider;
+use LjHoliday\App\Business\OperationalSettings;
 use LjHoliday\App\Commerce\CheckoutService;
 use LjHoliday\App\Commerce\OrderRepository;
 use LjHoliday\App\Commerce\StripeGateway;
@@ -66,6 +71,25 @@ $app->container()->bind(IngestMailHandler::class, static function (Container $c)
         $c->get(MessageRepository::class),
         $c->get(SuppressionRepository::class),
         $c->get(TaskQueue::class),
+        $c->get(ActivityLog::class),
+    );
+});
+
+$app->container()->singleton(AnthropicProvider::class, new AnthropicProvider($config['agent']));
+$app->container()->bind(AgentActionExecutor::class, static function (Container $c): AgentActionExecutor {
+    return new AgentActionExecutor(
+        $c->get(ContactRepository::class),
+        $c->get(ConversationRepository::class),
+        $c->get(OutboundMessageService::class),
+        $c->get(ActivityLog::class),
+    );
+});
+$app->container()->bind(AgentService::class, static function (Container $c): AgentService {
+    return new AgentService(
+        ['default' => $c->get(AnthropicProvider::class)],
+        $c->get(AgentProposalRepository::class),
+        $c->get(AgentActionExecutor::class),
+        $c->get(OperationalSettings::class),
         $c->get(ActivityLog::class),
     );
 });
