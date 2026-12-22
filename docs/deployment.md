@@ -171,11 +171,12 @@ application is actually suspended before leaving it unattended:
 php bin/console verify:suspended
 ```
 
-This checks seven independent conditions and fails if even one of them is
+This checks eight independent conditions and fails if even one of them is
 not in its safe/off state: `suspended=true`, `ai_daily_budget_cents<=0`,
 `research_enabled=false`, `publication_enabled=false`,
 `OUTBOUND_MAIL_ENABLED=false`, `CHECKOUT_ENABLED=false`,
-`COMMERCE_LIVE_AUTHORIZED=false`. It exits `0` only when every condition
+`COMMERCE_LIVE_AUTHORIZED=false`, `shelfpress_reconciliation_enabled=false`.
+It exits `0` only when every condition
 passes, printing `ok`/`FAIL` per line either way — so a single control left
 on by mistake fails the whole check even if every other control is
 correctly off. Migration 010 sets `suspended=true` and seeds
@@ -186,7 +187,7 @@ anything; `verify:suspended` is what confirms that, rather than assuming it.
 
 ## 7. Independent activation controls
 
-Five capabilities are gated independently of one another, so turning one on
+Six capabilities are gated independently of one another, so turning one on
 never implies any of the others are also on:
 
 | Capability | Control | Where | How to check | How to turn on |
@@ -196,20 +197,22 @@ never implies any of the others are also on:
 | Correspondence | `OUTBOUND_MAIL_ENABLED` | `.env` (deployment) | read `.env`, or `preflight`'s communications check | edit `.env` once the business mailbox is provisioned, then redeploy |
 | Publication | `publication_enabled` | `operational_settings` (runtime) | `bin/console settings:get publication_enabled` | `bin/console settings:set publication_enabled true` |
 | Commerce | `CHECKOUT_ENABLED` (accept payment) + `COMMERCE_LIVE_AUTHORIZED` (charge for real) | `.env` (deployment) | read `.env`, or `preflight`'s commerce check | edit `.env` once Stripe is provisioned (and, separately, once ready to leave test mode), then redeploy |
+| Shelfpress reconciliation | `shelfpress_reconciliation_enabled` | `operational_settings` (runtime) | `bin/console settings:get shelfpress_reconciliation_enabled` | `bin/console settings:set shelfpress_reconciliation_enabled true` |
 
 Runtime-mutable controls (`ai_daily_budget_cents`, `research_enabled`,
-`publication_enabled`) are deliberately **not** in `.env`: the owner flips
-them without a redeploy, the same way `suspend`/`resume` already works.
-Deployment-time controls (`OUTBOUND_MAIL_ENABLED`, `CHECKOUT_ENABLED`,
-`COMMERCE_LIVE_AUTHORIZED`) pair with host-identity values that are only
-meaningful once their real credential exists, so they travel with the
-deployment that provisions that credential.
+`publication_enabled`, `shelfpress_reconciliation_enabled`) are
+deliberately **not** in `.env`: the owner flips them without a redeploy,
+the same way `suspend`/`resume` already works. Deployment-time controls
+(`OUTBOUND_MAIL_ENABLED`, `CHECKOUT_ENABLED`, `COMMERCE_LIVE_AUTHORIZED`)
+pair with host-identity values that are only meaningful once their real
+credential exists, so they travel with the deployment that provisions that
+credential.
 
-Suspension (`suspended`) sits above all five: it stops new discretionary
+Suspension (`suspended`) sits above all six: it stops new discretionary
 task claims — including `agent.reason` itself and agent-initiated
-`outreach` — regardless of which of the five are individually on, while
+`outreach` — regardless of which of the six are individually on, while
 existing fulfillment obligations (replying to someone who already reached
-out, delivering what was already sold) keep running. The five controls
+out, delivering what was already sold) keep running. The six controls
 above decide what the agent is *allowed* to attempt once resumed;
 `suspend`/`resume` decides whether it is allowed to attempt anything at
 all.
@@ -223,6 +226,14 @@ immediately — every one of the independent activation controls above stays
 off until the owner explicitly turns it on, separately, after confirming
 things look right.
 
+Everything **not** listed here — schema and migrations, the code for every
+capability below, local/test-mode defaults, the runtime settings
+(`bin/console settings:set ...`) that flip a control once its real
+credential exists — is already in place; none of it needs the owner.
+What follows is only what genuinely cannot be done without the owner: a
+real credential only they can obtain, or a business decision (go live,
+start spending, start publishing) only they can make.
+
 - [ ] **Database.** Production MariaDB credentials in `.env`
   (`DB_HOST`/`DB_PORT`/`DB_DATABASE`/`DB_USERNAME`/`DB_PASSWORD`), granted
   only on the `ljholiday` schema itself (never a wildcard grant).
@@ -233,13 +244,18 @@ things look right.
 - [ ] **Cron.** `queue:work` scheduled at the host's shortest allowed
   interval (Section 5).
 - [ ] **Commerce (Phase 2), when ready to accept payment:** a restricted
-  Stripe secret key (test mode to start), webhook signing secret, and one
-  or more test-mode Price IDs for LJHoliday's own products — separate from
-  Shelfpress's. Set `CHECKOUT_ENABLED=true` only once these are real and
-  `preflight` passes with them configured.
+  Stripe secret key (test mode to start) with the permissions in Section 9,
+  and its webhook signing secret — LJHoliday provisions its own Products
+  and Prices once the key exists (`StripeProductService`; no separate Price
+  IDs to hand over). Run `bin/console stripe:verify` once the key is in
+  `.env` to confirm its read access before relying on it, then set
+  `CHECKOUT_ENABLED=true` only once `preflight` also passes with it
+  configured.
 - [ ] **Commerce, live charges:** a separate, explicit decision to set
   `COMMERCE_LIVE_AUTHORIZED=true` and replace the Stripe key with a live
-  one — never bundled with the step above.
+  restricted key carrying the same Section 9 permissions — never bundled
+  with the step above. Run `bin/console stripe:verify` again against the
+  live key before relying on it.
 - [ ] **Communications (Phase 3):** a dedicated mailbox (IMAP/SMTP
   credentials) receiving copies of `sales@`/`support@`/`info@`, alongside
   existing personal forwarding, not replacing it. Set
@@ -258,9 +274,59 @@ things look right.
   ready to actually go live, `bin/console settings:set publication_enabled
   true`.
 - [ ] **Shelfpress reconciliation (Phase 5):** confirmation of whether
-  LJHoliday's and Shelfpress's Stripe accounts are the same one —
-  `ReconcileShelfpressHandler`'s scheduled sweep only finds anything if
-  they are; harmless either way if not.
+  LJHoliday's and Shelfpress's Stripe accounts are the same one. Disabled
+  by default (migration 011); once confirmed, `bin/console settings:set
+  shelfpress_reconciliation_enabled true` — Shelfpress itself is never
+  modified, queried or required for this, and the sweep remains a
+  read-only search of Stripe's own records.
 - [ ] **Backups.** A `backups/` directory (or equivalent) outside the web
   root, writable by the deployment user, with the dump command in Section 3
   actually run before every migration.
+
+## 9. Stripe restricted key permissions
+
+LJHoliday and Shelfpress share one Stripe merchant account but must never
+share the full account's access: `STRIPE_SECRET_KEY` must always be a
+**restricted** key (`rk_test_...`/`rk_live_...`), scoped to exactly what
+the code below actually calls — never the account's full secret key
+(`sk_...`), which would also hand LJHoliday every permission Shelfpress'
+own integration needs and more.
+
+Create the restricted key in the Stripe Dashboard (Developers → API keys →
+Create restricted key) with these permissions, and no others:
+
+| Resource | Permission | Used by |
+| --- | --- | --- |
+| Products | Write | `StripeProductService::ensureProduct()` — searches and creates LJHoliday's own Products |
+| Prices | Write | `StripeProductService::ensureProductAndPrice()` — lists by `lookup_keys`, deactivates the old Price, creates the new one |
+| Checkout Sessions | Write | `CheckoutService::create()` (creates) and `FulfillmentService::fulfillFromSession()` (retrieves, with `line_items` expanded) |
+| Payment Intents | Read | `ShelfpressReconciliationService` — `retrieve()`/`search()`, read-only, to identify and record Shelfpress's own transactions |
+| Charges | Read | reached via `expand: ['latest_charge']` on the Payment Intent calls above — never called directly |
+| Balance Transactions | Read | reached via `expand: ['latest_charge.balance_transaction']` on the same calls — never called directly |
+
+Nothing in this codebase creates a Refund, resolves a Dispute, or reads
+Customers, Payouts, Balance, Webhook Endpoints or any other Stripe
+resource — leave all of those **None** on the restricted key.
+`charge.refunded`/`charge.dispute.created` are handled entirely from the
+webhook event payload and the Charge fields the expands above already
+retrieve (`amount_refunded`, `disputed`); no separate Refunds or Disputes
+permission is ever exercised.
+
+**Verify it:**
+
+```bash
+php bin/console stripe:verify
+```
+
+This makes one safe, read-only, `limit=1` list call per resource above and
+reports `ok`/`FAIL` for each — it never creates, updates or deletes
+anything, so it is safe to run against a live key at any time, including
+before `COMMERCE_LIVE_AUTHORIZED` is set (`StripeGateway::client()`'s own
+test-mode enforcement still applies to it exactly as it does to every
+other caller). It can only confirm **read** access this way: Stripe gives
+no API to introspect a restricted key's own write permissions, so
+confirming Products/Prices/Checkout Sessions **write** access is left to
+the Dashboard's own display of the key's configured scopes — the command
+says this explicitly rather than silently skipping it. Run it once after
+creating the key and again after rotating it, before setting
+`CHECKOUT_ENABLED` or `COMMERCE_LIVE_AUTHORIZED`.

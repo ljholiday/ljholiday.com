@@ -45,7 +45,7 @@ The web document root must be `public/`. Application routes live in `routes/web.
 - `templates/` contains server-rendered views.
 - `migrations/` holds numbered, checksummed SQL files applied by `bin/console migrate:up`.
 - `docs/architecture.md` is the seven-phase LJHoliday business architecture and provisioning checklist.
-- `docs/deployment.md` is the production deployment procedure: configuration template, preflight, migration/backup, deploy/rollback, cron, suspended-state verification, the independent activation controls, and the consolidated owner provisioning checklist.
+- `docs/deployment.md` is the production deployment procedure: configuration template, preflight, migration/backup, deploy/rollback, cron, suspended-state verification, the independent activation controls, the consolidated owner provisioning checklist, and the Stripe restricted key's minimum permissions.
 
 ## Business infrastructure (Phase 1)
 
@@ -284,14 +284,15 @@ installation. Full procedure in `docs/deployment.md`.
 - A fresh installation defaults to **suspended**, with
   `ai_daily_budget_cents`, `research_enabled`, `publication_enabled` all
   seeded off (migration 010) — correcting a prior default that left a new
-  install active. `bin/console verify:suspended` confirms all seven
+  install active. `bin/console verify:suspended` confirms all eight
   discretionary/external-activity conditions are actually off.
-- Five activation controls are independent of each other and of
+- Six activation controls are independent of each other and of
   `suspend`/`resume`: AI inference (`ai_daily_budget_cents`), research
   (`research_enabled`), correspondence (`OUTBOUND_MAIL_ENABLED`),
-  publication (`publication_enabled`), and commerce
-  (`CHECKOUT_ENABLED`/`COMMERCE_LIVE_AUTHORIZED`). See `docs/deployment.md`
-  Section 7 for the full table.
+  publication (`publication_enabled`), commerce
+  (`CHECKOUT_ENABLED`/`COMMERCE_LIVE_AUTHORIZED`), and Shelfpress
+  reconciliation (`shelfpress_reconciliation_enabled`). See
+  `docs/deployment.md` Section 7 for the full table.
 - Every test, `test:e2e` included, runs against the real `ljholiday`
   database (the single local development/testing database) and refuses to
   run at all if `APP_ENV=production` (`tests/support.php`'s

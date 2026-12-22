@@ -449,10 +449,11 @@ installation. Full deployment procedure in `docs/deployment.md`.
   `research_enabled` and `publication_enabled` (both
   `operational_settings`, runtime-mutable, independent of each other and of
   `suspend`/`resume`) gate `research_market` and `publish_product`
-  respectively; `COMMERCE_LIVE_AUTHORIZED` (above) is the fifth. See
-  "Operating authority" below and `docs/deployment.md` Section 7 for the
-  complete table.
-- `bin/console verify:suspended` — checks all seven discretionary/external-
+  respectively; `COMMERCE_LIVE_AUTHORIZED` (above) is a fifth, and
+  `shelfpress_reconciliation_enabled` (also independent of all of these) a
+  sixth. See "Operating authority" below and `docs/deployment.md` Section 7
+  for the complete table.
+- `bin/console verify:suspended` — checks all eight discretionary/external-
   activity conditions independently and fails if even one is not off,
   rather than assuming a fresh install is safe.
 - **`PageContentFetcher` is SSRF-safe before research is ever enabled.** A
@@ -524,6 +525,6 @@ blocks further development; each unblocks exactly the phase named.
   access, the production `.env` values for the above, explicit
   authorization to push to `origin/main` and pull on production, and —
   separately from provisioning any of the above — the owner's own decision
-  to flip each of the five independent activation controls on, one at a
-  time (`docs/deployment.md` Sections 6–8). None of this repository's local
+  to flip each of the six independent activation controls on, one at a
+  time (`docs/deployment.md` Sections 6–9). None of this repository's local
   development requires any of it.
