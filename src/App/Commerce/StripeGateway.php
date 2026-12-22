@@ -11,10 +11,16 @@ use Stripe\HttpClient\CurlClient;
 use Stripe\StripeClient;
 use Stripe\Webhook;
 
-/** The one place Stripe's SDK is configured and the webhook signature is checked. */
+/**
+ * The one place Stripe's SDK is configured and the webhook signature is checked. Every real
+ * Stripe call in the application -- Checkout, product/price provisioning -- goes through
+ * client(), so the test-mode enforcement here covers all of it structurally, not just one
+ * caller: until live_authorized is explicitly set, the configured key must itself be test-mode
+ * (sk_test_/rk_test_), independent of APP_ENV.
+ */
 final class StripeGateway
 {
-    /** @param array{checkout_enabled: bool, stripe_key: string, stripe_webhook_secret: string, stripe_checkout_origin: string, stripe_mock_url: string} $config */
+    /** @param array{checkout_enabled: bool, stripe_key: string, stripe_webhook_secret: string, stripe_checkout_origin: string, stripe_mock_url: string, live_authorized: bool} $config */
     public function __construct(private readonly array $config)
     {
     }
@@ -24,6 +30,7 @@ final class StripeGateway
         if ($this->config['stripe_key'] === '') {
             throw new RuntimeException('Stripe is not configured: STRIPE_SECRET_KEY is empty.');
         }
+        $this->assertTestModeUnlessLiveAuthorized();
 
         $http = new CurlClient();
         $http->setConnectTimeout(3);
@@ -56,5 +63,21 @@ final class StripeGateway
     public function checkoutEnabled(): bool
     {
         return $this->config['checkout_enabled'];
+    }
+
+    /** A loopback mock key (used by every test fixture) is always test-mode-shaped already, so this never needs special-casing for tests. */
+    private function assertTestModeUnlessLiveAuthorized(): void
+    {
+        if ($this->config['live_authorized']) {
+            return;
+        }
+
+        $key = $this->config['stripe_key'];
+        if (!str_starts_with($key, 'sk_test_') && !str_starts_with($key, 'rk_test_')) {
+            throw new RuntimeException(
+                'Stripe test mode is enforced: STRIPE_SECRET_KEY must be a test-mode key '
+                . '(sk_test_/rk_test_) until COMMERCE_LIVE_AUTHORIZED is explicitly set.',
+            );
+        }
     }
 }

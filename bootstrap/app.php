@@ -11,6 +11,7 @@ use LjHoliday\App\Agent\BraveSearchProvider;
 use LjHoliday\App\Agent\CommercialResearchService;
 use LjHoliday\App\Agent\ObjectiveRepository;
 use LjHoliday\App\Agent\OpportunityRepository;
+use LjHoliday\App\Agent\PageContentFetcher;
 use LjHoliday\App\Agent\ProspectRepository;
 use LjHoliday\App\Agent\ResearchEvidenceRepository;
 use LjHoliday\App\Agent\SearchProvider;
@@ -103,6 +104,7 @@ $app->container()->bind(AgentActionExecutor::class, static function (Container $
         $c->get(ResearchEvidenceRepository::class),
         $c->get(CommercialResearchService::class),
         $c->get(StripeProductService::class),
+        $c->get(OperationalSettings::class),
         $config['paths']['storage'] . '/products',
     );
 });
@@ -122,8 +124,17 @@ $app->container()->bind(ShelfpressReconciliationService::class, static function 
 $app->container()->bind(StripeProductService::class, static function (Container $c): StripeProductService {
     return new StripeProductService($c->get(StripeGateway::class));
 });
-$app->container()->bind(CommercialResearchService::class, static function (Container $c): CommercialResearchService {
-    return new CommercialResearchService($c->get(SearchProvider::class), $c->get(ResearchEvidenceRepository::class));
+$app->container()->singleton(PageContentFetcher::class, new PageContentFetcher());
+$app->container()->bind(CommercialResearchService::class, static function (Container $c) use ($config): CommercialResearchService {
+    return new CommercialResearchService(
+        $c->get(SearchProvider::class),
+        $c->get(ResearchEvidenceRepository::class),
+        $c->get(PageContentFetcher::class),
+        $c->get(AgentProposalRepository::class),
+        $c->get(OperationalSettings::class),
+        $c->get(LedgerRepository::class),
+        $config['research']['cost_cents_per_query'],
+    );
 });
 $app->container()->bind(ReconcileShelfpressHandler::class, static function (Container $c): ReconcileShelfpressHandler {
     return new ReconcileShelfpressHandler(
@@ -145,6 +156,7 @@ $app->container()->bind(AgentReasoningHandler::class, static function (Container
         $c->get(ProductRepository::class),
         $c->get(ProspectRepository::class),
         $c->get(ResearchEvidenceRepository::class),
+        $c->get(OperationalSettings::class),
     );
 });
 

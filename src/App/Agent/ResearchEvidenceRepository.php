@@ -24,6 +24,13 @@ final class ResearchEvidenceRepository
         return (int) $this->db->lastInsertId();
     }
 
+    /** Records whether the evidence's own source page was actually retrieved, and what it said -- distinct from the search engine's title/snippet claim about it. */
+    public function recordRetrieval(int $id, string $status, ?string $excerpt): void
+    {
+        $this->db->prepare('UPDATE research_evidence SET retrieval_status = ?, retrieved_excerpt = ? WHERE id = ?')
+            ->execute([$status, $excerpt, $id]);
+    }
+
     /** @return array<string, mixed>|null */
     public function find(int $id): ?array
     {
@@ -33,6 +40,20 @@ final class ResearchEvidenceRepository
         $row = $statement->fetch();
 
         return $row === false ? null : $row;
+    }
+
+    /** @param list<int> $ids @return list<array<string, mixed>> */
+    public function findMany(array $ids): array
+    {
+        if ($ids === []) {
+            return [];
+        }
+
+        $placeholders = implode(',', array_fill(0, count($ids), '?'));
+        $statement = $this->db->prepare("SELECT * FROM research_evidence WHERE id IN ({$placeholders})");
+        $statement->execute(array_values($ids));
+
+        return $statement->fetchAll();
     }
 
     /** @return list<array<string, mixed>> */

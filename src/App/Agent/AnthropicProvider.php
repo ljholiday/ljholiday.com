@@ -25,14 +25,6 @@ final class AnthropicProvider implements AiProvider
      */
     private const CHARS_PER_TOKEN_ESTIMATE = 2;
 
-    /**
-     * Fixed allowance for everything the token estimate does not otherwise see: the request
-     * envelope's own field names and structure (model, max_tokens, messages, role, content),
-     * and JSON-escaping overhead in the serialized context. Not a guess at a percentage of the
-     * prompt -- a flat floor so a short prompt's estimate is never implausibly tiny either.
-     */
-    private const REQUEST_OVERHEAD_CHARS = 400;
-
     /** @param array{ai_api_key: string, ai_api_base: string, ai_model: string, ai_max_tokens: int, ai_input_price_cents_per_1k: float, ai_output_price_cents_per_1k: float} $config */
     public function __construct(private readonly array $config)
     {
@@ -45,19 +37,18 @@ final class AnthropicProvider implements AiProvider
 
     /**
      * The worst-case cost this exact call could possibly incur, for reserving budget before
-     * the call is made. Includes the system prompt's own length and a fixed request-overhead
-     * allowance, not just the caller's prompt and context -- those are not the whole request.
+     * the call is made. Measures the literal byte length of the exact request body propose()
+     * would send -- system prompt, envelope field names, JSON-escaping of the prompt and
+     * context -- rather than estimating the envelope's overhead with a separate guessed
+     * constant, so nothing about the real request this provider sends is left unaccounted for.
+     * The output side is a true hard cap, not an estimate: Anthropic will never return more
+     * completion tokens than max_tokens.
      */
     public function estimateMaxCostCents(string $prompt, array $context): float
     {
         $this->assertValidPricing();
 
-        $totalCharLength = strlen($this->systemPrompt())
-            + strlen($prompt)
-            + strlen(json_encode($context, JSON_THROW_ON_ERROR))
-            + self::REQUEST_OVERHEAD_CHARS;
-
-        $estimatedInputTokens = (int) ceil($totalCharLength / self::CHARS_PER_TOKEN_ESTIMATE);
+        $estimatedInputTokens = (int) ceil(strlen($this->requestBody($prompt, $context)) / self::CHARS_PER_TOKEN_ESTIMATE);
         $maxOutputTokens = (int) $this->config['ai_max_tokens'];
 
         return $estimatedInputTokens / 1000 * $this->config['ai_input_price_cents_per_1k']
@@ -71,15 +62,7 @@ final class AnthropicProvider implements AiProvider
         }
         $this->assertValidPricing();
 
-        $body = json_encode([
-            'model' => $this->config['ai_model'],
-            'max_tokens' => $this->config['ai_max_tokens'],
-            'system' => $this->systemPrompt(),
-            'messages' => [[
-                'role' => 'user',
-                'content' => $prompt . "\n\nContext:\n" . json_encode($context, JSON_THROW_ON_ERROR),
-            ]],
-        ], JSON_THROW_ON_ERROR);
+        $body = $this->requestBody($prompt, $context);
 
         $curl = curl_init(rtrim($this->config['ai_api_base'], '/') . '/v1/messages');
         curl_setopt_array($curl, [
@@ -149,6 +132,26 @@ final class AnthropicProvider implements AiProvider
         ];
     }
 
+    /**
+     * The exact request body propose() sends, built here once so estimateMaxCostCents() can
+     * measure the real thing rather than approximate its shape with a separate guessed
+     * overhead constant.
+     *
+     * @param array<string, mixed> $context
+     */
+    private function requestBody(string $prompt, array $context): string
+    {
+        return json_encode([
+            'model' => $this->config['ai_model'],
+            'max_tokens' => $this->config['ai_max_tokens'],
+            'system' => $this->systemPrompt(),
+            'messages' => [[
+                'role' => 'user',
+                'content' => $prompt . "\n\nContext:\n" . json_encode($context, JSON_THROW_ON_ERROR),
+            ]],
+        ], JSON_THROW_ON_ERROR);
+    }
+
     /** Shared between propose() and estimateMaxCostCents() so the estimate always reflects the real request this provider actually sends. */
     private function systemPrompt(): string
     {
@@ -167,13 +170,20 @@ final class AnthropicProvider implements AiProvider
             . '"status": "active"|"completed"|"blocked", "priority": number}; '
             . 'propose_opportunity {"objective_id": number|null, "description": string}; '
             . 'evaluate_opportunity {"opportunity_id": number, "score": number (0-100), '
-            . '"rationale": string, "status": "approved"|"rejected"}; '
+            . '"rationale": string, "status": "approved"|"rejected", "evidence_ids": number[]} '
+            . '-- evidence_ids is required to approve (must name research_evidence already on '
+            . 'file, from the same objective, whose source page was actually fetched); omit it '
+            . 'to reject; '
             . 'research_market {"query": string, "objective_id": number|null} -- runs a real web '
-            . 'search and persists its results as evidence; use this before proposing or '
-            . 'evaluating an opportunity that depends on real-world demand; '
-            . 'discover_prospect {"research_evidence_id": number, "email": string, '
-            . '"channel": string, "rationale": string} -- the research_evidence_id must name '
-            . 'evidence already on file establishing why contacting this address is appropriate; '
+            . 'search, retrieves each result\'s own source page, and persists both as evidence; '
+            . 'use this before proposing or evaluating an opportunity that depends on '
+            . 'real-world demand; refused unless research is separately enabled; '
+            . 'discover_prospect {"opportunity_id": number, "research_evidence_id": number, '
+            . '"email": string, "channel": string, "rationale": string} -- opportunity_id must '
+            . 'name an approved opportunity (the permitted purpose) and research_evidence_id '
+            . 'must name fetched evidence from the same objective whose own retrieved content '
+            . 'actually invites contact; discovery is refused otherwise, regardless of the '
+            . 'rationale given; '
             . 'qualify_prospect {"prospect_id": number, "rationale": string}; '
             . 'create_product {"opportunity_id": number, "slug": string, "name": string, '
             . '"product_type": "page"|"redirect"|"digital", "metadata": {...}, '
@@ -181,8 +191,10 @@ final class AnthropicProvider implements AiProvider
             . 'text, 200-20000 characters -- you are generating the real thing a buyer '
             . 'receives, not a placeholder)}; '
             . 'update_product_price {"slug": string, "amount_cents": number, "currency": string} '
-            . '-- for a digital product this also provisions its real Stripe price; '
-            . 'publish_product {"slug": string}; retire_product {"slug": string}. '
+            . '-- for a digital product this also provisions its real Stripe price, in test '
+            . 'mode until live provisioning is separately authorized; '
+            . 'publish_product {"slug": string} -- refused unless publication is separately '
+            . 'enabled; retire_product {"slug": string}. '
             . 'No other action types exist. No text outside the JSON object.';
     }
 

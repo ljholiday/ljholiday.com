@@ -433,6 +433,39 @@ $commands = [
         return 0;
     },
 
+    // For right after a fresh migration, before any owner activation step: confirms the
+    // installation actually came up inert, not merely that it was intended to. Every
+    // independent activation control is checked on its own -- one left on by mistake must
+    // fail this even if every other one is correctly off.
+    'verify:suspended' => static function () use ($app): int {
+        $settings = $app->container()->get(OperationalSettings::class);
+        $checks = [
+            'suspended (owner discretionary activity)' => $settings->isSuspended() === true,
+            'ai_daily_budget_cents is 0 (AI spending)' => (float) $settings->get('ai_daily_budget_cents', '0') <= 0.0,
+            'research_enabled is false (commercial research)' => $settings->isResearchEnabled() === false,
+            'publication_enabled is false (publishing a product)' => $settings->isPublicationEnabled() === false,
+            'OUTBOUND_MAIL_ENABLED is false (correspondence)' => (bool) $app->config('communications.outbound_enabled') === false,
+            'CHECKOUT_ENABLED is false (commerce)' => (bool) $app->config('commerce.checkout_enabled') === false,
+            'COMMERCE_LIVE_AUTHORIZED is false (live payment)' => (bool) $app->config('commerce.live_authorized') === false,
+        ];
+
+        $failed = false;
+        foreach ($checks as $label => $ok) {
+            printf("%-4s %s\n", $ok ? 'ok' : 'FAIL', $label);
+            $failed = $failed || !$ok;
+        }
+
+        if ($failed) {
+            fwrite(STDERR, "\nFAIL: this installation is not in its required inert initial state.\n");
+
+            return 1;
+        }
+
+        echo "\nPASS: every discretionary and external-activity control is off.\n";
+
+        return 0;
+    },
+
     'preflight' => static function () use ($app): int {
         $failures = [];
 
@@ -460,9 +493,13 @@ $commands = [
 
         if ($app->config('commerce.checkout_enabled')) {
             $key = (string) $app->config('commerce.stripe_key');
-            $expectedPrefix = $environment === 'production' ? '/^(sk|rk)_live_/' : '/^(sk|rk)_test_/';
+            // Live-ness is governed by the explicit commerce.live_authorized control, not by
+            // APP_ENV alone: a production deployment stays in enforced test mode until the
+            // owner separately authorizes live Stripe provisioning and payment.
+            $liveAuthorized = (bool) $app->config('commerce.live_authorized');
+            $expectedPrefix = $liveAuthorized ? '/^(sk|rk)_live_/' : '/^(sk|rk)_test_/';
             if (!preg_match($expectedPrefix, $key) || !str_starts_with((string) $app->config('commerce.stripe_webhook_secret'), 'whsec_')) {
-                $failures[] = 'Checkout is enabled but Stripe is not configured for this environment.';
+                $failures[] = 'Checkout is enabled but Stripe is not configured for ' . ($liveAuthorized ? 'live' : 'test') . ' mode (COMMERCE_LIVE_AUTHORIZED=' . ($liveAuthorized ? 'true' : 'false') . ').';
             }
         }
 

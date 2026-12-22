@@ -13,6 +13,7 @@ use LjHoliday\App\Agent\ProspectRepository;
 use LjHoliday\App\Agent\ResearchEvidenceRepository;
 use LjHoliday\App\Business\ActivityLog;
 use LjHoliday\App\Business\LedgerRepository;
+use LjHoliday\App\Business\OperationalSettings;
 use LjHoliday\App\Business\ProductRepository;
 use LjHoliday\App\Tasks\TaskHandler;
 use LjHoliday\App\Tasks\TaskQueue;
@@ -48,6 +49,7 @@ final class AgentReasoningHandler implements TaskHandler
         private readonly ProductRepository $products,
         private readonly ProspectRepository $prospects,
         private readonly ResearchEvidenceRepository $evidence,
+        private readonly OperationalSettings $settings,
     ) {
     }
 
@@ -140,6 +142,10 @@ final class AgentReasoningHandler implements TaskHandler
                     'title' => $e['title'],
                     'source_url' => $e['source_url'],
                     'snippet' => $e['snippet'],
+                    // Whether the source page itself was actually retrieved, not just the
+                    // search engine's own claim about it -- only 'fetched' evidence can be
+                    // cited to approve an opportunity or authorize discovering a prospect.
+                    'retrieval_status' => $e['retrieval_status'],
                 ],
                 $this->evidence->recentForObjective($objectiveId, 10),
             ),
@@ -173,6 +179,13 @@ final class AgentReasoningHandler implements TaskHandler
                 'overall' => $this->ledger->totals(),
                 'by_product' => $this->ledger->totalsByProduct(),
             ],
+            // Independent activation controls, separate from each other and from suspension:
+            // research_market and publish_product are refused even while this objective's
+            // reasoning otherwise runs, until the owner separately enables each one.
+            'activation' => [
+                'research_enabled' => $this->settings->isResearchEnabled(),
+                'publication_enabled' => $this->settings->isPublicationEnabled(),
+            ],
         ];
 
         // The next qualified, never-contacted prospect, if one exists: a deterministic
@@ -191,17 +204,26 @@ final class AgentReasoningHandler implements TaskHandler
             . 'already on file, the acquisition pipeline, recent proposals and real financial '
             . 'performance -- to decide for yourself what that action is. As a guide: an '
             . 'opportunity should be grounded in research_market before you propose or evaluate '
-            . 'it if real-world demand actually matters to the decision. Once an opportunity is '
-            . 'approved, create a product (a digital product\'s content is written by you, not '
-            . 'a placeholder); price a draft product once it has a deliverable; publish a priced '
-            . 'product. To acquire a customer, first research_market for where real prospects '
-            . 'for this product can be found, discover_prospect with evidence establishing why '
-            . 'contact is appropriate, then qualify_prospect; outreach is only ever authorized '
-            . 'to the one qualified prospect this context names, if any. Use financial_performance '
-            . 'to judge whether anything already published is working, and retire a poorly '
-            . 'performing product, adjusting strategy with set_objective. If the objective is '
-            . 'finished or cannot proceed, set_objective with status completed or blocked. '
-            . 'Otherwise record a note explaining what you are waiting on.';
+            . 'it if real-world demand actually matters to the decision, and approving one '
+            . '(evaluate_opportunity with status approved) requires citing evidence_ids whose '
+            . 'research_evidence entries have retrieval_status fetched -- a search result whose '
+            . 'own source page was never actually retrieved cannot support that decision. Once '
+            . 'an opportunity is approved, create a product (a digital product\'s content is '
+            . 'written by you, not a placeholder); price a draft product once it has a '
+            . 'deliverable; publish a priced product only while activation.publication_enabled '
+            . 'is true. To acquire a customer, first research_market (only while '
+            . 'activation.research_enabled is true) for where real prospects for this product '
+            . 'can be found, then discover_prospect naming the opportunity_id it is for and the '
+            . 'research_evidence_id establishing why contact is appropriate -- that evidence '
+            . 'must already be fetched and its own retrieved content must actually invite '
+            . 'contact (something like "contact us" or "looking for"), or discovery is refused '
+            . 'regardless of what you write as rationale -- then qualify_prospect; outreach is '
+            . 'only ever authorized to the one qualified prospect this context names, if any. '
+            . 'Use financial_performance to judge whether anything already published is '
+            . 'working, and retire a poorly performing product, adjusting strategy with '
+            . 'set_objective. If the objective is finished or cannot proceed, set_objective '
+            . 'with status completed or blocked. Otherwise record a note explaining what you '
+            . 'are waiting on.';
 
         $this->agent->act('objective.step', $prompt, $context);
     }

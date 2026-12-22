@@ -45,4 +45,19 @@ final class OperationalSettings
     {
         $this->set('suspended', 'false');
     }
+
+    /**
+     * Independent of suspension and of every other activation control: resuming discretionary
+     * activity alone never authorizes research, which the owner must separately enable.
+     */
+    public function isResearchEnabled(): bool
+    {
+        return $this->get('research_enabled', 'false') === 'true';
+    }
+
+    /** Independent of suspension and of every other activation control, for the same reason. */
+    public function isPublicationEnabled(): bool
+    {
+        return $this->get('publication_enabled', 'false') === 'true';
+    }
 }

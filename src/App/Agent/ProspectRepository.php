@@ -19,13 +19,28 @@ final class ProspectRepository
     {
     }
 
-    /** First discovery wins: a later rediscovery of an email already on file never regresses its status or evidence. */
-    public function discover(string $email, string $channel, int $researchEvidenceId, string $rationale): int
-    {
+    /**
+     * First discovery wins: a later rediscovery of an email already on file never regresses
+     * its status or evidence. opportunity_id, source_url and contact_invitation_signal are the
+     * authorization record itself -- the permitted purpose, the source and the actual
+     * contact-invitation text that justified this discovery, checked in code before this is
+     * ever called, not derived from $rationale.
+     */
+    public function discover(
+        string $email,
+        string $channel,
+        int $researchEvidenceId,
+        string $rationale,
+        int $opportunityId,
+        string $sourceUrl,
+        string $contactInvitationSignal,
+    ): int {
         $statement = $this->db->prepare(
-            'INSERT IGNORE INTO prospects (email, channel, research_evidence_id, rationale) VALUES (?, ?, ?, ?)',
+            'INSERT IGNORE INTO prospects
+                (email, channel, research_evidence_id, rationale, opportunity_id, source_url, contact_invitation_signal)
+             VALUES (?, ?, ?, ?, ?, ?, ?)',
         );
-        $statement->execute([strtolower($email), $channel, $researchEvidenceId, $rationale]);
+        $statement->execute([strtolower($email), $channel, $researchEvidenceId, $rationale, $opportunityId, $sourceUrl, $contactInvitationSignal]);
 
         $existing = $this->findByEmail($email);
 

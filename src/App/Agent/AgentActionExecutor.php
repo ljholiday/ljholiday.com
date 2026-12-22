@@ -6,6 +6,7 @@ namespace LjHoliday\App\Agent;
 
 use DomainException;
 use LjHoliday\App\Business\ActivityLog;
+use LjHoliday\App\Business\OperationalSettings;
 use LjHoliday\App\Business\ProductRepository;
 use LjHoliday\App\Commerce\StripeProductService;
 use LjHoliday\App\Communications\ContactRepository;
@@ -43,6 +44,18 @@ final class AgentActionExecutor
 
     private const MAX_DELIVERABLE_CHARS = 20000;
 
+    /**
+     * The independent, code-level check for "does this source actually invite contact" --
+     * deliberately crude and literal rather than any judgment call, so authorization to
+     * discover a prospect never depends on what the model's own rationale claims. A source's
+     * retrieved content must contain one of these phrases, or discovery is refused outright.
+     */
+    private const CONTACT_INVITATION_PHRASES = [
+        'contact us', 'contact me', 'get in touch', 'reach out', 'reach us',
+        'inquiries', 'inquire', 'looking for', 'interested in', 'request a quote',
+        'sign up', 'subscribe', 'join our', 'email us', 'drop us a line', 'apply now',
+    ];
+
     public function __construct(
         private readonly ContactRepository $contacts,
         private readonly ConversationRepository $conversations,
@@ -55,6 +68,7 @@ final class AgentActionExecutor
         private readonly ResearchEvidenceRepository $evidence,
         private readonly CommercialResearchService $research,
         private readonly StripeProductService $stripeProducts,
+        private readonly OperationalSettings $settings,
         private readonly string $productStoragePath,
     ) {
     }
@@ -216,7 +230,14 @@ final class AgentActionExecutor
         $this->opportunities->propose($objectiveId, $description);
     }
 
-    /** @param array<string, mixed> $payload */
+    /**
+     * Approving an opportunity requires citing the actual evidence it rests on -- fetched
+     * content, not an unverified search listing, and evidence from the same objective this
+     * opportunity belongs to. Rejecting needs no evidence: declining to pursue something is
+     * never the decision this independent check guards.
+     *
+     * @param array<string, mixed> $payload
+     */
     private function executeEvaluateOpportunity(array $payload): void
     {
         $opportunityId = (int) ($payload['opportunity_id'] ?? 0);
@@ -226,14 +247,49 @@ final class AgentActionExecutor
         if ($opportunityId <= 0 || $score < 0 || $score > 100 || $rationale === '' || !in_array($status, ['approved', 'rejected'], true)) {
             throw new DomainException('An evaluation needs an opportunity_id, a score 0-100, a rationale and approved/rejected.');
         }
-        if ($this->opportunities->find($opportunityId) === null) {
+
+        $opportunity = $this->opportunities->find($opportunityId);
+        if ($opportunity === null) {
             throw new DomainException("Opportunity {$opportunityId} does not exist.");
         }
 
-        $this->opportunities->evaluate($opportunityId, $score, $rationale, $status);
+        $evidenceIds = [];
+        if ($status === 'approved') {
+            $rawIds = $payload['evidence_ids'] ?? [];
+            if (!is_array($rawIds) || $rawIds === []) {
+                throw new DomainException('Approving an opportunity needs evidence_ids naming the research evidence it rests on.');
+            }
+            $evidenceIds = array_map('intval', $rawIds);
+
+            $found = $this->evidence->findMany($evidenceIds);
+            if (count($found) !== count($evidenceIds)) {
+                throw new DomainException('One or more cited evidence_ids do not exist.');
+            }
+            $opportunityObjectiveId = $opportunity['objective_id'] !== null ? (int) $opportunity['objective_id'] : null;
+            foreach ($found as $evidence) {
+                if ($evidence['retrieval_status'] !== 'fetched') {
+                    throw new DomainException("Evidence #{$evidence['id']} was never actually retrieved (status: {$evidence['retrieval_status']}); it cannot support an approval.");
+                }
+                $evidenceObjectiveId = $evidence['objective_id'] !== null ? (int) $evidence['objective_id'] : null;
+                if ($evidenceObjectiveId !== $opportunityObjectiveId) {
+                    throw new DomainException("Evidence #{$evidence['id']} belongs to a different objective than opportunity {$opportunityId}.");
+                }
+            }
+        }
+
+        $this->opportunities->evaluate($opportunityId, $score, $rationale, $status, $evidenceIds);
     }
 
-    /** Public web discovery: a real search, persisted as evidence for opportunity and demand evaluation and for justifying a prospect's contact. @param array<string, mixed> $payload */
+    /**
+     * Public web discovery: a real search, persisted as evidence for opportunity and demand
+     * evaluation and for justifying a prospect's contact. CommercialResearchService itself
+     * enforces the research_enabled activation control and reserves the query's real cost
+     * against both budget ceilings before it runs -- the same for this action and for the
+     * owner's manual research:run command, so research spending can never bypass the operating
+     * budget regardless of who initiated it.
+     *
+     * @param array<string, mixed> $payload
+     */
     private function executeResearchMarket(array $payload): void
     {
         $query = trim((string) ($payload['query'] ?? ''));
@@ -253,21 +309,73 @@ final class AgentActionExecutor
         $this->activity->record(category: 'agent', summary: "Market research for \"{$query}\" found {$found} result(s).");
     }
 
-    /** @param array<string, mixed> $payload */
+    /**
+     * Authorization to discover a prospect is enforced here independently of whatever
+     * rationale the model writes: a real approved opportunity names the permitted purpose, a
+     * real fetched evidence row names the source, and that evidence's own retrieved content
+     * must actually contain an invitation to be contacted -- a fixed, literal phrase check, not
+     * a judgment call -- or discovery is refused outright regardless of the stated rationale.
+     *
+     * @param array<string, mixed> $payload
+     */
     private function executeDiscoverProspect(array $payload): void
     {
+        $opportunityId = (int) ($payload['opportunity_id'] ?? 0);
         $evidenceId = (int) ($payload['research_evidence_id'] ?? 0);
         $email = strtolower(trim((string) ($payload['email'] ?? '')));
         $channel = trim((string) ($payload['channel'] ?? 'email'));
         $rationale = trim((string) ($payload['rationale'] ?? ''));
-        if ($evidenceId <= 0 || !filter_var($email, FILTER_VALIDATE_EMAIL) || $rationale === '') {
-            throw new DomainException('A prospect needs research_evidence_id establishing why contact is appropriate, a valid email and a rationale.');
-        }
-        if ($this->evidence->find($evidenceId) === null) {
-            throw new DomainException("Research evidence #{$evidenceId} does not exist.");
+        if ($opportunityId <= 0 || $evidenceId <= 0 || !filter_var($email, FILTER_VALIDATE_EMAIL) || $rationale === '') {
+            throw new DomainException('A prospect needs an opportunity_id (the permitted purpose), a research_evidence_id, a valid email and a rationale.');
         }
 
-        $this->prospects->discover($email, $channel === '' ? 'email' : $channel, $evidenceId, $rationale);
+        $opportunity = $this->opportunities->find($opportunityId);
+        if ($opportunity === null) {
+            throw new DomainException("Opportunity {$opportunityId} does not exist.");
+        }
+        if ($opportunity['status'] !== 'approved') {
+            throw new DomainException("Opportunity {$opportunityId} is not approved; contact is not permitted for it.");
+        }
+
+        $evidence = $this->evidence->find($evidenceId);
+        if ($evidence === null) {
+            throw new DomainException("Research evidence #{$evidenceId} does not exist.");
+        }
+        $evidenceObjectiveId = $evidence['objective_id'] !== null ? (int) $evidence['objective_id'] : null;
+        $opportunityObjectiveId = $opportunity['objective_id'] !== null ? (int) $opportunity['objective_id'] : null;
+        if ($evidenceObjectiveId !== $opportunityObjectiveId) {
+            throw new DomainException("Evidence #{$evidenceId} belongs to a different objective than opportunity {$opportunityId}.");
+        }
+        if ($evidence['retrieval_status'] !== 'fetched') {
+            throw new DomainException("Evidence #{$evidenceId} was never actually retrieved (status: {$evidence['retrieval_status']}); it cannot authorize contact.");
+        }
+
+        $signal = $this->detectContactInvitationSignal((string) $evidence['retrieved_excerpt']);
+        if ($signal === null) {
+            throw new DomainException("Evidence #{$evidenceId}'s own retrieved content does not contain an actual invitation to be contacted; discovery is refused regardless of rationale.");
+        }
+
+        $this->prospects->discover(
+            $email,
+            $channel === '' ? 'email' : $channel,
+            $evidenceId,
+            $rationale,
+            $opportunityId,
+            (string) $evidence['source_url'],
+            $signal,
+        );
+    }
+
+    private function detectContactInvitationSignal(string $excerpt): ?string
+    {
+        $lowered = strtolower($excerpt);
+        foreach (self::CONTACT_INVITATION_PHRASES as $phrase) {
+            if (str_contains($lowered, $phrase)) {
+                return $phrase;
+            }
+        }
+
+        return null;
     }
 
     /** @param array<string, mixed> $payload */
@@ -406,9 +514,13 @@ final class AgentActionExecutor
         $this->products->updateMetadata($slug, ['amount_cents' => $amountCents, 'currency' => $currency]);
     }
 
-    /** @param array<string, mixed> $payload */
+    /** Independently activated: refused while publication_enabled is false, even while discretionary activity is otherwise resumed. @param array<string, mixed> $payload */
     private function executePublishProduct(array $payload): void
     {
+        if (!$this->settings->isPublicationEnabled()) {
+            throw new DomainException('Publication is not enabled (publication_enabled is false).');
+        }
+
         $slug = (string) ($payload['slug'] ?? '');
         if ($slug === '') {
             throw new DomainException('Publishing a product needs a slug.');

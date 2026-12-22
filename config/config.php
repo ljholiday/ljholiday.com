@@ -45,6 +45,11 @@ return [
         'stripe_checkout_origin' => $env('STRIPE_CHECKOUT_ORIGIN', 'https://checkout.stripe.com'),
         // Loopback-only: points Stripe API calls at a local test fixture instead of stripe.com.
         'stripe_mock_url' => $env('STRIPE_MOCK_URL', ''),
+        // Independent of CHECKOUT_ENABLED and of APP_ENV: until this is explicitly true,
+        // StripeGateway refuses to use any key that is not itself test-mode-prefixed, so a
+        // production deployment can run with real traffic while commerce stays in test mode
+        // until the owner separately authorizes live Stripe provisioning and payment.
+        'live_authorized' => $boolean('COMMERCE_LIVE_AUTHORIZED', false),
     ],
     'communications' => [
         'outbound_enabled' => $boolean('OUTBOUND_MAIL_ENABLED', false),
@@ -82,5 +87,11 @@ return [
         // Loopback-only, for tests/research.php and tests/e2e.php. Leave as the real API
         // origin everywhere else.
         'search_api_base' => $env('SEARCH_API_BASE', 'https://api.search.brave.com'),
+        // What one search query actually costs against the configured plan, in cents. 0 is a
+        // real, honest value for a free-tier plan, not a placeholder -- whatever this is set
+        // to is reserved against both budget ceilings before every query, the same discipline
+        // AI inference already uses, so research spending can never bypass the operating
+        // budget by running outside that reservation.
+        'cost_cents_per_query' => (float) $env('SEARCH_COST_CENTS_PER_QUERY', '0'),
     ],
 ];

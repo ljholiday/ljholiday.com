@@ -21,12 +21,19 @@ final class OpportunityRepository
         return (int) $this->db->lastInsertId();
     }
 
-    public function evaluate(int $id, int $score, string $rationale, string $status): void
+    /** @param list<int> $evidenceIds the research_evidence actually relied on for this evaluation, auditable independent of the rationale text */
+    public function evaluate(int $id, int $score, string $rationale, string $status, array $evidenceIds = []): void
     {
         $statement = $this->db->prepare(
-            'UPDATE opportunities SET evaluation_score = ?, evaluation_rationale = ?, status = ? WHERE id = ?',
+            'UPDATE opportunities SET evaluation_score = ?, evaluation_rationale = ?, status = ?, evidence_ids = ? WHERE id = ?',
         );
-        $statement->execute([$score, $rationale, $status, $id]);
+        $statement->execute([
+            $score,
+            $rationale,
+            $status,
+            $evidenceIds === [] ? null : json_encode(array_values($evidenceIds), JSON_THROW_ON_ERROR),
+            $id,
+        ]);
     }
 
     public function linkProduct(int $id, int $productId): void
