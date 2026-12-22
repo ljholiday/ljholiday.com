@@ -206,6 +206,7 @@ try {
         $app->container()->get(\LjHoliday\App\Agent\ResearchEvidenceRepository::class),
         $settings,
         $app->container()->get(\LjHoliday\App\Business\AdministrativeExpenseRepository::class),
+        $app->container()->get(\LjHoliday\App\Agent\Artifacts\ArtifactGeneratorRegistry::class),
     );
 
     $originalProviderUnavailableNotified = $settings->get('provider_unavailable_notified');

@@ -164,6 +164,7 @@ try {
         $app->container()->get(ResearchEvidenceRepository::class),
         $settings,
         $app->container()->get(AdministrativeExpenseRepository::class),
+        $app->container()->get(\LjHoliday\App\Agent\Artifacts\ArtifactGeneratorRegistry::class),
     );
 
     // --- 1. An objective whose own reasoning fails 3 cycles in a row is blocked automatically,

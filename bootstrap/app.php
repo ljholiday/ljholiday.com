@@ -180,6 +180,7 @@ $app->container()->bind(AgentReasoningHandler::class, static function (Container
         $c->get(ResearchEvidenceRepository::class),
         $c->get(OperationalSettings::class),
         $c->get(AdministrativeExpenseRepository::class),
+        $c->get(ArtifactGeneratorRegistry::class),
     );
 });
 

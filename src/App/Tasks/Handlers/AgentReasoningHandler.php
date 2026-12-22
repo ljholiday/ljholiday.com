@@ -7,6 +7,8 @@ namespace LjHoliday\App\Tasks\Handlers;
 use DomainException;
 use LjHoliday\App\Agent\AgentProposalRepository;
 use LjHoliday\App\Agent\AgentService;
+use LjHoliday\App\Agent\Artifacts\ArtifactGeneratorRegistry;
+use LjHoliday\App\Agent\Artifacts\ArtifactGeneratorSpec;
 use LjHoliday\App\Agent\ObjectiveRepository;
 use LjHoliday\App\Agent\OpportunityRepository;
 use LjHoliday\App\Agent\ProspectRepository;
@@ -78,6 +80,7 @@ final class AgentReasoningHandler implements TaskHandler
         private readonly ResearchEvidenceRepository $evidence,
         private readonly OperationalSettings $settings,
         private readonly AdministrativeExpenseRepository $administrativeExpenses,
+        private readonly ArtifactGeneratorRegistry $artifactGenerators,
     ) {
     }
 
@@ -374,6 +377,17 @@ final class AgentReasoningHandler implements TaskHandler
                 'research_enabled' => $this->settings->isResearchEnabled(),
                 'publication_enabled' => $this->settings->isPublicationEnabled(),
             ],
+            // What this business can actually manufacture, read before any opportunity
+            // decision below -- a format not listed here has no real generator behind it at
+            // all, regardless of what create_product's own payload might claim.
+            'manufacturing_capabilities' => array_map(
+                static fn (ArtifactGeneratorSpec $g): array => [
+                    'format_key' => $g->key,
+                    'description' => $g->description,
+                    'limitations' => $g->limitations,
+                ],
+                $this->artifactGenerators->all(),
+            ),
         ];
 
         // The next qualified, never-contacted prospect, if one exists: a deterministic
@@ -390,14 +404,21 @@ final class AgentReasoningHandler implements TaskHandler
         $prompt = 'Take the single next bounded action that advances this business objective, '
             . 'using the full context given -- every existing product and its pricing, research '
             . 'already on file, the acquisition pipeline, recent proposals and real financial '
-            . 'performance -- to decide for yourself what that action is. As a guide: an '
-            . 'opportunity should be grounded in research_market before you propose or evaluate '
-            . 'it if real-world demand actually matters to the decision, and approving one '
-            . '(evaluate_opportunity with status approved) requires citing evidence_ids whose '
+            . 'performance -- to decide for yourself what that action is. Before proposing or '
+            . 'approving an opportunity whose value depends on a specific deliverable format '
+            . '(a spreadsheet, a particular file type), confirm that format_key actually appears '
+            . 'in manufacturing_capabilities and that the opportunity fits within its '
+            . 'limitations -- do not propose, approve or describe selling something this '
+            . 'business cannot actually produce; a format not listed there has no real generator '
+            . 'behind it, regardless of what create_product itself might otherwise accept. As a '
+            . 'guide: an opportunity should be grounded in research_market before you propose or '
+            . 'evaluate it if real-world demand actually matters to the decision, and approving '
+            . 'one (evaluate_opportunity with status approved) requires citing evidence_ids whose '
             . 'research_evidence entries have retrieval_status fetched -- a search result whose '
             . 'own source page was never actually retrieved cannot support that decision. Once '
-            . 'an opportunity is approved, create a product (a digital product\'s content is '
-            . 'written by you, not a placeholder); price a draft product once it has a '
+            . 'an opportunity is approved, create a product naming the manufacturing_capabilities '
+            . 'format_key it actually needs (default markdown.text if the content is simply '
+            . 'written prose, not a placeholder); price a draft product once it has a '
             . 'deliverable; publish a priced product only while activation.publication_enabled '
             . 'is true. To acquire a customer, first research_market (only while '
             . 'activation.research_enabled is true) for where real prospects for this product '
