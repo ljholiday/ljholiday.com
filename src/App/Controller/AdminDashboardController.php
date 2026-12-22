@@ -144,7 +144,23 @@ final class AdminDashboardController
         ];
     }
 
-    /** Mirrors `bin/console agent:report`'s own operating-capital formula -- the single source of truth for what the agent has actually spent, duplicated here rather than abstracted, consistent with how that formula already appears three times in the codebase. */
+    /**
+     * Mirrors `bin/console agent:report`'s own operating-capital formula -- the single source
+     * of truth for what the agent has actually spent, duplicated here rather than abstracted,
+     * consistent with how that formula already appears three times in the codebase.
+     *
+     * revenue_cents/expense_cents/net_cents are LJHoliday's own business result, not a raw
+     * ledger_entries total: Shelfpress is a separate, independently-run business reconciled
+     * into the same shared Stripe account purely for fee bookkeeping (source='shelfpress'), so
+     * its revenue and expense are excluded here exactly as they already are from the operating
+     * capital ceiling, never folded into LJHoliday's own numbers. And a real expense that never
+     * reaches ledger_entries at all -- AI inference cost (agent_proposals) and administrative/
+     * diagnostic provider spend (administrative_expenses) -- is a real cash outflow the business
+     * actually incurred, so it is counted here too, exactly once each, the same three terms
+     * $spentTotalCents already sums for the capital ceiling. Left as floats throughout (never
+     * cast to int) so a fractional cent from either of those two categories is never rounded
+     * away before it reaches the template.
+     */
     private function financials(?array $stripeBalance): array
     {
         $dailyBudgetCents = (float) $this->settings->get('ai_daily_budget_cents', '0');
@@ -156,7 +172,7 @@ final class AdminDashboardController
             + (float) $ledgerTotals['expense_cents']
             + $administrativeSummary['total_cents'];
 
-        $allLedgerTotals = $this->ledger->totals();
+        $revenueCents = (float) $ledgerTotals['revenue_cents'];
 
         return [
             'daily_budget_cents' => $dailyBudgetCents,
@@ -165,9 +181,9 @@ final class AdminDashboardController
             'spent_total_cents' => $spentTotalCents,
             'remaining_capital_cents' => $totalCapitalCents - $spentTotalCents,
             'administrative_summary' => $administrativeSummary,
-            'revenue_cents' => $allLedgerTotals['revenue_cents'],
-            'expense_cents' => $allLedgerTotals['expense_cents'],
-            'net_cents' => $allLedgerTotals['net_cents'],
+            'revenue_cents' => $revenueCents,
+            'expense_cents' => $spentTotalCents,
+            'net_cents' => $revenueCents - $spentTotalCents,
             'by_product' => $this->ledger->totalsByProduct(),
             'recent_entries' => $this->ledger->recent(15),
             'stripe_balance' => $stripeBalance,

@@ -20,8 +20,9 @@
             <h2>Financials</h2>
             <dl>
                 <dt>Revenue</dt><dd>$<?= number_format($financials['revenue_cents'] / 100, 2) ?></dd>
-                <dt>Expenses</dt><dd>$<?= number_format($financials['expense_cents'] / 100, 2) ?></dd>
-                <dt>Net profit</dt><dd>$<?= number_format($financials['net_cents'] / 100, 2) ?></dd>
+                <dt>Expenses</dt><dd>$<?= number_format($financials['expense_cents'] / 100, 4) ?>
+                    (ledger + AI inference + administrative, excluding Shelfpress)</dd>
+                <dt>Net profit</dt><dd>$<?= number_format($financials['net_cents'] / 100, 4) ?></dd>
                 <dt>Operating capital remaining</dt>
                 <dd>$<?= number_format($financials['remaining_capital_cents'] / 100, 4) ?>
                     of $<?= number_format($financials['total_capital_cents'] / 100, 2) ?></dd>
@@ -90,8 +91,14 @@
             <h2>Activity</h2>
 
             <h3>Objectives</h3>
+            <p>"Consecutive reasoning failures" and "Last reasoning failure" are specific to this
+                objective's own scheduled reasoning attempts (a provider/parsing/validation
+                problem with its own proposals) -- distinct from queue infrastructure failures,
+                shown separately under Infrastructure &gt; Queue health below. An objective
+                reaching 3 consecutive reasoning failures is automatically blocked (status
+                changes to "blocked") and spends nothing further until reactivated here.</p>
             <table>
-                <thead><tr><th>#</th><th>Status</th><th>Priority</th><th>Description</th></tr></thead>
+                <thead><tr><th>#</th><th>Status</th><th>Priority</th><th>Description</th><th>Consecutive reasoning failures</th><th>Last reasoning failure</th></tr></thead>
                 <tbody>
                     <?php foreach ($activity['objectives'] as $objective): ?>
                         <tr>
@@ -99,10 +106,12 @@
                             <td><?= htmlspecialchars($objective['status']) ?></td>
                             <td><?= (int) $objective['priority'] ?></td>
                             <td><?= htmlspecialchars($objective['description']) ?></td>
+                            <td><?= (int) $objective['consecutive_failure_count'] ?></td>
+                            <td><?= htmlspecialchars((string) ($objective['last_failure_reason'] ?? '-')) ?></td>
                         </tr>
                     <?php endforeach; ?>
                     <?php if ($activity['objectives'] === []): ?>
-                        <tr><td colspan="4">No objectives set.</td></tr>
+                        <tr><td colspan="6">No objectives set.</td></tr>
                     <?php endif; ?>
                 </tbody>
             </table>
@@ -312,6 +321,10 @@
                     <dt><?= htmlspecialchars($status) ?></dt><dd><?= (int) $count ?></dd>
                 <?php endforeach; ?>
             </dl>
+            <p>Queue infrastructure failures: a task that failed for any reason at the dispatcher
+                level (a missing handler, an unhandled exception in a non-reasoning task) --
+                distinct from a reasoning failure specific to one objective's own proposals,
+                shown under Activity &gt; Objectives above.</p>
             <table>
                 <thead><tr><th>#</th><th>Task</th><th>Updated</th><th>Error</th></tr></thead>
                 <tbody>
@@ -367,7 +380,12 @@
             <?php foreach ($controls['objectives'] as $objective): ?>
                 <form method="post" action="/admin/controls/objectives/<?= (int) $objective['id'] ?>">
                     <input type="hidden" name="_csrf" value="<?= htmlspecialchars((string) $csrfToken) ?>">
-                    <p>#<?= (int) $objective['id'] ?></p>
+                    <p>#<?= (int) $objective['id'] ?>
+                        <?php if ((int) $objective['consecutive_failure_count'] > 0): ?>
+                            -- <?= (int) $objective['consecutive_failure_count'] ?> consecutive reasoning failure(s):
+                            <?= htmlspecialchars((string) ($objective['last_failure_reason'] ?? '')) ?>
+                        <?php endif; ?>
+                    </p>
                     <label>
                         Description
                         <textarea name="description" rows="2"><?= htmlspecialchars($objective['description']) ?></textarea>

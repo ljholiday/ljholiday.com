@@ -2,7 +2,10 @@
 
 declare(strict_types=1);
 
+use LjHoliday\App\Agent\AgentProposalRepository;
 use LjHoliday\App\Agent\ObjectiveRepository;
+use LjHoliday\App\Business\AdministrativeExpenseRepository;
+use LjHoliday\App\Business\LedgerRepository;
 use LjHoliday\App\Business\OperationalSettings;
 
 /**
@@ -28,6 +31,9 @@ $check = static function (bool $condition, string $message) use (&$failures): vo
 
 $objectives = $app->container()->get(ObjectiveRepository::class);
 $settings = $app->container()->get(OperationalSettings::class);
+$proposals = $app->container()->get(AgentProposalRepository::class);
+$ledger = $app->container()->get(LedgerRepository::class);
+$administrativeExpenses = $app->container()->get(AdministrativeExpenseRepository::class);
 
 // This test flips global, shared state (suspended, budgets) -- capture it so it can be restored
 // exactly, regardless of what it was before this ran, consistent with every other test that
@@ -75,6 +81,40 @@ try {
         $check(str_contains($dashboard['body'], "<h2>{$heading}</h2>"), "the dashboard renders the {$heading} section");
     }
     $check(substr_count($dashboard['body'], $marker) >= 2, 'the marker objective appears in both the Activity and Controls sections');
+
+    // --- 1a. Financials: revenue/expense/net profit are LJHoliday's own business result --
+    // ledger (excluding Shelfpress) plus AI inference plus administrative spend, each counted
+    // exactly once, at sub-cent precision -- reproduced independently here from the same
+    // repositories the controller itself reads, rather than asserting a hand-picked number
+    // against a shared real database other tests also contribute to. ---
+    $expectedLedgerTotals = $ledger->totalsExcludingSource('shelfpress');
+    $expectedRevenueCents = (float) $expectedLedgerTotals['revenue_cents'];
+    $expectedExpenseCents = $proposals->costAllTimeCents()
+        + (float) $expectedLedgerTotals['expense_cents']
+        + $administrativeExpenses->summary()['total_cents'];
+    $expectedNetCents = $expectedRevenueCents - $expectedExpenseCents;
+    $check(
+        str_contains($dashboard['body'], '$' . number_format($expectedExpenseCents / 100, 4)),
+        'Expenses shown on the dashboard equal ledger (excluding Shelfpress) plus AI inference plus administrative spend, at 4-decimal precision',
+    );
+    $check(
+        str_contains($dashboard['body'], '$' . number_format($expectedNetCents / 100, 4)),
+        'Net profit shown on the dashboard is revenue minus that same expense figure, not a separate all-sources ledger total',
+    );
+    $check(
+        str_contains($dashboard['body'], '$' . number_format($expectedRevenueCents / 100, 2)),
+        'Revenue shown on the dashboard excludes Shelfpress, the unrelated reconciled business',
+    );
+
+    // --- 1b. Objectives: consecutive reasoning failures and the last failure reason are shown,
+    // distinct from queue infrastructure failures ---
+    $pdo->prepare('UPDATE objectives SET consecutive_failure_count = ?, last_failure_reason = ? WHERE id = ?')
+        ->execute([2, "{$marker}: simulated reasoning failure", $markerObjectiveId]);
+    $withFailures = adminTestRequest($ch, 'GET', "{$base}/admin");
+    $check(str_contains($withFailures['body'], 'Consecutive reasoning failures'), 'the Objectives table has a consecutive-reasoning-failures column');
+    $check(str_contains($withFailures['body'], "{$marker}: simulated reasoning failure"), 'the real last failure reason for the marker objective is shown');
+    $check(str_contains($withFailures['body'], 'queue infrastructure'), 'the queue/dispatcher failed-tasks table is labeled distinctly from per-objective reasoning failures');
+    $pdo->prepare('UPDATE objectives SET consecutive_failure_count = 0, last_failure_reason = NULL WHERE id = ?')->execute([$markerObjectiveId]);
 
     // --- 2. Suspend/resume actually change the real setting, not just the page's own claim about it ---
     $csrf2 = adminTestExtractCsrf($dashboard['body']);
