@@ -2,13 +2,21 @@
 
 declare(strict_types=1);
 
+use LjHoliday\App\Controller\CheckoutController;
 use LjHoliday\App\Controller\HomeController;
+use LjHoliday\App\Controller\OrderController;
 use LjHoliday\App\Controller\ProductController;
+use LjHoliday\App\Controller\StripeWebhookController;
 use LjHoliday\Framework\Application;
 
 return static function (Application $app): void {
     $app->router()->get('/', [HomeController::class, 'index'], 'home');
     $app->router()->get('/hello/{name}', [HomeController::class, 'hello'], 'hello');
+
+    $app->router()->post('/buy/{slug}', [CheckoutController::class, 'start'], 'checkout.start');
+    $app->router()->get('/orders/{accessKey}', [OrderController::class, 'show'], 'orders.show');
+    $app->router()->get('/orders/{accessKey}/download', [OrderController::class, 'download'], 'orders.download');
+    $app->router()->post('/stripe/webhook', [StripeWebhookController::class, 'handle'], 'stripe.webhook');
 
     // Catch-all: must stay last so it never shadows a more specific route above.
     $app->router()->get('/{slug}', [ProductController::class, 'show'], 'product.show');

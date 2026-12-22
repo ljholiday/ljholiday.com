@@ -31,6 +31,12 @@ final class ProductController
                 'title' => $product['name'],
                 'description' => (string) ($product['metadata']['description'] ?? ''),
             ])),
+            'digital' => Response::html($this->view->render('buy', [
+                'title' => $product['name'],
+                'slug' => $slug,
+                'amountCents' => (int) ($product['metadata']['amount_cents'] ?? 0),
+                'currency' => strtoupper((string) ($product['metadata']['currency'] ?? 'usd')),
+            ])),
             default => Response::html('<h1>Not found</h1>', 404),
         };
     }
