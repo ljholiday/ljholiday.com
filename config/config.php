@@ -120,6 +120,19 @@ return [
         // preflight fails outright if this is ever set in a real environment's configuration.
         'allow_private_hosts' => $boolean('PAGE_FETCHER_ALLOW_PRIVATE_HOSTS', false),
     ],
+    // The admin dashboard's own authentication, isolated from everything else in the
+    // application: a single owner password (hashed, never the plaintext), a /admin-scoped PHP
+    // session, and IP-based login rate limiting. No accounts system, no roles -- one owner.
+    'admin' => [
+        // password_hash() output (e.g. from `php -r "echo password_hash('...', PASSWORD_DEFAULT);"`),
+        // never the plaintext password itself. Blank means the admin dashboard cannot be logged
+        // into at all -- the correct, fail-closed default before this is provisioned.
+        'password_hash' => $env('ADMIN_PASSWORD_HASH', ''),
+        'session_idle_minutes' => (int) $env('ADMIN_SESSION_IDLE_MINUTES', '30'),
+        'session_absolute_hours' => (int) $env('ADMIN_SESSION_ABSOLUTE_HOURS', '12'),
+        'login_max_attempts' => (int) $env('ADMIN_LOGIN_MAX_ATTEMPTS', '5'),
+        'login_lockout_minutes' => (int) $env('ADMIN_LOGIN_LOCKOUT_MINUTES', '15'),
+    ],
 ];
 
 /**

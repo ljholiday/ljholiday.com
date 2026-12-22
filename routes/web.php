@@ -2,6 +2,8 @@
 
 declare(strict_types=1);
 
+use LjHoliday\App\Controller\AdminAuthController;
+use LjHoliday\App\Controller\AdminDashboardController;
 use LjHoliday\App\Controller\CheckoutController;
 use LjHoliday\App\Controller\HomeController;
 use LjHoliday\App\Controller\OrderController;
@@ -17,6 +19,12 @@ return static function (Application $app): void {
     $app->router()->get('/orders/{accessKey}', [OrderController::class, 'show'], 'orders.show');
     $app->router()->get('/orders/{accessKey}/download', [OrderController::class, 'download'], 'orders.download');
     $app->router()->post('/stripe/webhook', [StripeWebhookController::class, 'handle'], 'stripe.webhook');
+
+    // Registered before the catch-all below so a product can never be slugged "admin".
+    $app->router()->get('/admin/login', [AdminAuthController::class, 'showLogin'], 'admin.login');
+    $app->router()->post('/admin/login', [AdminAuthController::class, 'login'], 'admin.login.submit');
+    $app->router()->post('/admin/logout', [AdminAuthController::class, 'logout'], 'admin.logout');
+    $app->router()->get('/admin', [AdminDashboardController::class, 'index'], 'admin.dashboard');
 
     // Catch-all: must stay last so it never shadows a more specific route above.
     $app->router()->get('/{slug}', [ProductController::class, 'show'], 'product.show');

@@ -3,6 +3,9 @@
 declare(strict_types=1);
 
 use Dotenv\Dotenv;
+use LjHoliday\App\Admin\AdminAuthMiddleware;
+use LjHoliday\App\Admin\AdminSession;
+use LjHoliday\App\Admin\LoginAttemptRepository;
 use LjHoliday\App\Agent\AgentActionExecutor;
 use LjHoliday\App\Agent\AgentProposalRepository;
 use LjHoliday\App\Agent\AgentService;
@@ -33,6 +36,7 @@ use LjHoliday\App\Communications\Mailer;
 use LjHoliday\App\Communications\MessageRepository;
 use LjHoliday\App\Communications\OutboundMessageService;
 use LjHoliday\App\Communications\SuppressionRepository;
+use LjHoliday\App\Controller\AdminAuthController;
 use LjHoliday\App\Database\Connection;
 use LjHoliday\App\Tasks\Handlers\AgentReasoningHandler;
 use LjHoliday\App\Tasks\Handlers\IngestMailHandler;
@@ -40,6 +44,7 @@ use LjHoliday\App\Tasks\Handlers\ReconcileShelfpressHandler;
 use LjHoliday\App\Tasks\TaskQueue;
 use LjHoliday\Framework\Application;
 use LjHoliday\Framework\Container\Container;
+use LjHoliday\Framework\View\View;
 
 define('BASE_PATH', dirname(__DIR__));
 
@@ -165,6 +170,25 @@ $app->container()->bind(AgentReasoningHandler::class, static function (Container
         $c->get(OperationalSettings::class),
     );
 });
+
+$app->container()->bind(AdminSession::class, static function () use ($config): AdminSession {
+    return new AdminSession(
+        $config['admin']['session_idle_minutes'],
+        $config['admin']['session_absolute_hours'],
+        $config['app']['environment'] === 'production',
+    );
+});
+$app->container()->bind(AdminAuthController::class, static function (Container $c) use ($config): AdminAuthController {
+    return new AdminAuthController(
+        $c->get(AdminSession::class),
+        $c->get(LoginAttemptRepository::class),
+        $c->get(View::class),
+        $config['admin']['password_hash'],
+        $config['admin']['login_max_attempts'],
+        $config['admin']['login_lockout_minutes'],
+    );
+});
+$app->middleware($app->container()->get(AdminAuthMiddleware::class));
 
 (require BASE_PATH . '/routes/web.php')($app);
 

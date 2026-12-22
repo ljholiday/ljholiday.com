@@ -606,7 +606,7 @@ $commands = [
 
         try {
             $pdo = $app->container()->get(PDO::class);
-            foreach (['products', 'ledger_entries', 'tasks', 'activity_log', 'operational_settings', 'orders', 'order_reversals', 'checkout_rate_limits', 'contacts', 'conversations', 'messages', 'suppressions', 'agent_proposals', 'objectives', 'opportunities', 'research_evidence', 'prospects', 'administrative_expenses'] as $table) {
+            foreach (['products', 'ledger_entries', 'tasks', 'activity_log', 'operational_settings', 'orders', 'order_reversals', 'checkout_rate_limits', 'contacts', 'conversations', 'messages', 'suppressions', 'agent_proposals', 'objectives', 'opportunities', 'research_evidence', 'prospects', 'administrative_expenses', 'admin_login_attempts'] as $table) {
                 $pdo->query("SELECT 1 FROM {$table} LIMIT 0");
             }
         } catch (Throwable $error) {
@@ -656,6 +656,11 @@ $commands = [
 
         if ($app->config('research.allow_private_hosts')) {
             $failures[] = 'PAGE_FETCHER_ALLOW_PRIVATE_HOSTS is true: this disables SSRF protection on research page retrieval entirely and must only ever be set by a test process, never in real configuration.';
+        }
+
+        $adminPasswordHash = (string) $app->config('admin.password_hash');
+        if ($adminPasswordHash !== '' && !preg_match('/^\$(2y|argon2i|argon2id)\$/', $adminPasswordHash)) {
+            $failures[] = 'ADMIN_PASSWORD_HASH is set but does not look like password_hash() output (expected a bcrypt or argon2 hash) -- it must never be the plaintext password itself.';
         }
 
         if ($failures !== []) {
