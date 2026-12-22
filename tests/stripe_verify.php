@@ -4,16 +4,23 @@ declare(strict_types=1);
 
 /**
  * Exercises bin/console stripe:verify against a loopback Stripe fixture (no network access, no
- * real Stripe account): every required resource readable reports ok and exit 0; one resource
- * denied reports FAIL for that resource only and exit 1; an unconfigured key fails immediately
- * and clearly, never hangs or crashes.
+ * real Stripe account): LJHoliday's own, independently required resources readable report ok
+ * and exit 0 regardless of Shelfpress reconciliation's setting; the Shelfpress-only resources
+ * (Payment Intents/Charges/Balance Transactions) are skipped while it is off (the default) and
+ * checked only once it is explicitly on; one resource denied reports FAIL for that resource
+ * only and exit 1; an unconfigured key fails immediately and clearly, never hangs or crashes.
  */
+
+use LjHoliday\App\Business\OperationalSettings;
 
 $app = require dirname(__DIR__) . '/bootstrap/app.php';
 require __DIR__ . '/support.php';
 refuseInProduction($app);
 $pdo = $app->container()->get(PDO::class);
 acquireSharedTestLock($pdo);
+
+$settings = $app->container()->get(OperationalSettings::class);
+$originalShelfpressEnabled = $settings->get('shelfpress_reconciliation_enabled', 'false');
 
 $fixtureDir = sys_get_temp_dir() . '/ljholiday-stripe-verify-test-' . bin2hex(random_bytes(8));
 mkdir($fixtureDir);
@@ -49,13 +56,14 @@ while (microtime(true) < $deadline && !@fsockopen('127.0.0.1', $port)) {
     usleep(50_000);
 }
 
-$cleanup = static function () use ($fixtureDir, $fixtureProcess): void {
+$cleanup = static function () use ($fixtureDir, $fixtureProcess, $settings, $originalShelfpressEnabled): void {
     if (is_resource($fixtureProcess)) {
         proc_terminate($fixtureProcess);
         proc_close($fixtureProcess);
     }
     array_map('unlink', glob($fixtureDir . '/*') ?: []);
     @rmdir($fixtureDir);
+    $settings->set('shelfpress_reconciliation_enabled', (string) $originalShelfpressEnabled);
 };
 
 $failures = [];
@@ -96,15 +104,30 @@ try {
     $check($exit === 1, 'an unconfigured Stripe key exits 1');
     $check(str_contains($stderr, 'STRIPE_SECRET_KEY is empty'), 'an unconfigured Stripe key reports why, on stderr');
 
-    // --- Every resource readable: every line is ok, exit 0 ---
+    // --- Shelfpress reconciliation disabled (the default): only LJHoliday's own three
+    // independently required resources are checked; the Shelfpress-only ones are skipped, not
+    // silently passed -- a key scoped to only what LJHoliday itself needs must still pass ---
+    $settings->set('shelfpress_reconciliation_enabled', 'false');
     [$exit, $stdout, $stderr] = $runVerify($baseEnv);
-    $check($exit === 0, 'every resource readable exits 0');
-    foreach (['Products', 'Prices', 'Checkout Sessions', 'Payment Intents', 'Charges', 'Balance Transactions'] as $resource) {
+    $check($exit === 0, 'with Shelfpress reconciliation disabled, every required resource readable exits 0');
+    foreach (['Products', 'Prices', 'Checkout Sessions'] as $resource) {
         $check(str_contains($stdout, "ok   {$resource}: read"), "{$resource} read access reports ok");
     }
+    $check(str_contains($stdout, 'skip Payment Intents/Charges/Balance Transactions'), 'the Shelfpress-only resources are explicitly skipped, not checked, while reconciliation is disabled');
+    $check(!str_contains($stdout, 'Payment Intents: read ('), 'a Shelfpress-only resource line is not printed at all while reconciliation is disabled');
     $check(str_contains($stdout, 'cannot be'), 'the write-permissions caveat is always printed');
 
-    // --- One resource denied: only that resource fails, exit 1, every other still ok ---
+    // --- Shelfpress reconciliation enabled: the three Shelfpress-only resources are now
+    // checked too, on top of LJHoliday's own three ---
+    $settings->set('shelfpress_reconciliation_enabled', 'true');
+    [$exit, $stdout, $stderr] = $runVerify($baseEnv);
+    $check($exit === 0, 'with Shelfpress reconciliation enabled and every resource readable, exit is still 0');
+    foreach (['Products: read', 'Prices: read', 'Checkout Sessions: read', 'Payment Intents: read (Shelfpress reconciliation)', 'Charges: read (Shelfpress reconciliation)', 'Balance Transactions: read (Shelfpress reconciliation)'] as $resource) {
+        $check(str_contains($stdout, "ok   {$resource}"), "{$resource} reports ok once Shelfpress reconciliation is enabled");
+    }
+
+    // --- One resource denied while Shelfpress reconciliation is enabled: only that resource
+    // fails, exit 1, every other still ok ---
     file_put_contents($fixtureDir . '/deny_charges.flag', '1');
     [$exit, $stdout, $stderr] = $runVerify($baseEnv);
     $check($exit === 1, 'a single denied resource exits 1');

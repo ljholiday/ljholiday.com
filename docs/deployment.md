@@ -244,13 +244,15 @@ start spending, start publishing) only they can make.
 - [ ] **Cron.** `queue:work` scheduled at the host's shortest allowed
   interval (Section 5).
 - [ ] **Commerce (Phase 2), when ready to accept payment:** a restricted
-  Stripe secret key (test mode to start) with the permissions in Section 9,
-  and its webhook signing secret — LJHoliday provisions its own Products
-  and Prices once the key exists (`StripeProductService`; no separate Price
-  IDs to hand over). Run `bin/console stripe:verify` once the key is in
-  `.env` to confirm its read access before relying on it, then set
-  `CHECKOUT_ENABLED=true` only once `preflight` also passes with it
-  configured.
+  Stripe secret key (test mode to start) with Section 9's default, minimum
+  permissions (Products/Prices/Checkout Sessions — nothing Shelfpress-
+  related, unless reconciliation below is also being turned on at the same
+  time), and its webhook signing secret — LJHoliday provisions its own
+  Products and Prices once the key exists (`StripeProductService`; no
+  separate Price IDs to hand over). Run `bin/console stripe:verify` once
+  the key is in `.env` to confirm its read access before relying on it,
+  then set `CHECKOUT_ENABLED=true` only once `preflight` also passes with
+  it configured.
 - [ ] **Commerce, live charges:** a separate, explicit decision to set
   `COMMERCE_LIVE_AUTHORIZED=true` and replace the Stripe key with a live
   restricted key carrying the same Section 9 permissions — never bundled
@@ -274,11 +276,14 @@ start spending, start publishing) only they can make.
   ready to actually go live, `bin/console settings:set publication_enabled
   true`.
 - [ ] **Shelfpress reconciliation (Phase 5):** confirmation of whether
-  LJHoliday's and Shelfpress's Stripe accounts are the same one. Disabled
-  by default (migration 011); once confirmed, `bin/console settings:set
-  shelfpress_reconciliation_enabled true` — Shelfpress itself is never
-  modified, queried or required for this, and the sweep remains a
-  read-only search of Stripe's own records.
+  LJHoliday's and Shelfpress's Stripe accounts are the same one, and —
+  only once that is confirmed — adding Section 9's three Shelfpress-only
+  read permissions (Payment Intents, Charges, Balance Transactions) to the
+  restricted key. Disabled by default (migration 011); once both are done,
+  `bin/console settings:set shelfpress_reconciliation_enabled true`, then
+  `bin/console stripe:verify` to confirm the added permissions actually
+  took. Shelfpress itself is never modified, queried or required for this,
+  and the sweep remains a read-only search of Stripe's own records.
 - [ ] **Backups.** A `backups/` directory (or equivalent) outside the web
   root, writable by the deployment user, with the dump command in Section 3
   actually run before every migration.
@@ -299,21 +304,38 @@ the code below actually calls — never the account's full secret key
 (`sk_...`), which would also hand LJHoliday every permission Shelfpress'
 own integration needs and more.
 
-Create the restricted key in the Stripe Dashboard (Developers → API keys →
-Create restricted key) with these permissions, and no others:
+LJHoliday's own commerce — independent of Shelfpress, and of whether
+reconciliation is ever turned on — needs only these three permissions.
+This is the **default, minimum key**: create it with these, and no
+others, to run LJHoliday's commerce on its own:
 
 | Resource | Permission | Used by |
 | --- | --- | --- |
 | Products | Write | `StripeProductService::ensureProduct()` — searches and creates LJHoliday's own Products |
 | Prices | Write | `StripeProductService::ensureProductAndPrice()` — lists by `lookup_keys`, deactivates the old Price, creates the new one |
 | Checkout Sessions | Write | `CheckoutService::create()` (creates) and `FulfillmentService::fulfillFromSession()` (retrieves, with `line_items` expanded) |
+
+Both provisioning calls above verify, against `metadata.ljholiday_slug`,
+that any existing Stripe Product or Price they find before reusing or
+modifying it is actually LJHoliday's own, refusing instead of touching a
+same-named or same-lookup-key resource that turns out to belong to another
+application on the shared account (`StripeProductService::assertOwnedByLjHoliday()`).
+
+Three more permissions exist **only** for the independently-gated,
+disabled-by-default Shelfpress reconciliation sweep (Section 7); add them
+to the key only once `shelfpress_reconciliation_enabled` is actually
+turned on, never before:
+
+| Resource | Permission | Used by |
+| --- | --- | --- |
 | Payment Intents | Read | `ShelfpressReconciliationService` — `retrieve()`/`search()`, read-only, to identify and record Shelfpress's own transactions |
 | Charges | Read | reached via `expand: ['latest_charge']` on the Payment Intent calls above — never called directly |
 | Balance Transactions | Read | reached via `expand: ['latest_charge.balance_transaction']` on the same calls — never called directly |
 
 Nothing in this codebase creates a Refund, resolves a Dispute, or reads
 Customers, Payouts, Balance, Webhook Endpoints or any other Stripe
-resource — leave all of those **None** on the restricted key.
+resource — leave all of those **None** on the restricted key, whether or
+not Shelfpress reconciliation is enabled.
 `charge.refunded`/`charge.dispute.created` are handled entirely from the
 webhook event payload and the Charge fields the expands above already
 retrieve (`amount_refunded`, `disputed`); no separate Refunds or Disputes
@@ -325,11 +347,16 @@ permission is ever exercised.
 php bin/console stripe:verify
 ```
 
-This makes one safe, read-only, `limit=1` list call per resource above and
-reports `ok`/`FAIL` for each — it never creates, updates or deletes
-anything, so it is safe to run against a live key at any time, including
-before `COMMERCE_LIVE_AUTHORIZED` is set (`StripeGateway::client()`'s own
-test-mode enforcement still applies to it exactly as it does to every
+This makes one safe, read-only, `limit=1` list call per resource LJHoliday
+independently requires and reports `ok`/`FAIL` for each; it checks the
+three Shelfpress-only resources too, but only when
+`shelfpress_reconciliation_enabled` is actually on, printing `skip` for
+them otherwise — a key carrying only the default, minimum permissions
+above still passes this command while that setting is off, its default.
+It never creates, updates or deletes anything, so it is safe to run
+against a live key at any time, including before `COMMERCE_LIVE_AUTHORIZED`
+is set (`StripeGateway::client()`'s own test-mode enforcement still
+applies to it exactly as it does to every
 other caller). It can only confirm **read** access this way: Stripe gives
 no API to introspect a restricted key's own write permissions, so
 confirming Products/Prices/Checkout Sessions **write** access is left to

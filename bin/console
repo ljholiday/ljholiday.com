@@ -556,6 +556,13 @@ $commands = [
     // own test-mode enforcement (client() refuses a live key unless COMMERCE_LIVE_AUTHORIZED is
     // set) applies here exactly as it does to every other caller, so this never risks running
     // against a live account by accident.
+    //
+    // Payment Intents/Charges/Balance Transactions are checked only when
+    // shelfpress_reconciliation_enabled is actually on: LJHoliday's own commerce never calls
+    // them (see docs/deployment.md Section 9) -- they exist solely for the optional,
+    // independently-gated Shelfpress reconciliation sweep, so a key scoped to LJHoliday's own,
+    // independently required permissions alone must still pass this command while that setting
+    // is off, its default.
     'stripe:verify' => static function () use ($app): int {
         try {
             $client = $app->container()->get(StripeGateway::class)->client();
@@ -569,10 +576,15 @@ $commands = [
             'Products: read' => static fn () => $client->products->all(['limit' => 1]),
             'Prices: read' => static fn () => $client->prices->all(['limit' => 1]),
             'Checkout Sessions: read' => static fn () => $client->checkout->sessions->all(['limit' => 1]),
-            'Payment Intents: read' => static fn () => $client->paymentIntents->all(['limit' => 1]),
-            'Charges: read' => static fn () => $client->charges->all(['limit' => 1]),
-            'Balance Transactions: read' => static fn () => $client->balanceTransactions->all(['limit' => 1]),
         ];
+
+        if ($app->container()->get(OperationalSettings::class)->isShelfpressReconciliationEnabled()) {
+            $reads['Payment Intents: read (Shelfpress reconciliation)'] = static fn () => $client->paymentIntents->all(['limit' => 1]);
+            $reads['Charges: read (Shelfpress reconciliation)'] = static fn () => $client->charges->all(['limit' => 1]);
+            $reads['Balance Transactions: read (Shelfpress reconciliation)'] = static fn () => $client->balanceTransactions->all(['limit' => 1]);
+        } else {
+            echo "skip Payment Intents/Charges/Balance Transactions: read (shelfpress_reconciliation_enabled is false; not required until it is)\n";
+        }
 
         $failed = false;
         foreach ($reads as $label => $call) {
