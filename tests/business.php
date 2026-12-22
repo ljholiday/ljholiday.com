@@ -14,7 +14,9 @@ use LjHoliday\App\Business\OperationalSettings;
 use LjHoliday\App\Business\ProductRepository;
 use LjHoliday\App\Database\Migrator;
 use LjHoliday\App\Tasks\Dispatcher;
+use LjHoliday\App\Tasks\Handlers\IngestMailHandler;
 use LjHoliday\App\Tasks\Handlers\ReconcileOrdersHandler;
+use LjHoliday\App\Tasks\Handlers\SendOutboundMailHandler;
 use LjHoliday\App\Tasks\TaskHandler;
 use LjHoliday\App\Tasks\TaskQueue;
 
@@ -104,9 +106,12 @@ try {
         }
     };
 
-    // The real recurring commerce task shares this table; give it its real handler so it
-    // keeps running quietly instead of registering as a spurious "no handler" failure here.
+    // The real recurring commerce and communications tasks share this table; give them their
+    // real handlers so they keep running quietly instead of registering as spurious
+    // "no handler" failures here.
     $reconcileHandler = $app->container()->get(ReconcileOrdersHandler::class);
+    $sendMailHandler = $app->container()->get(SendOutboundMailHandler::class);
+    $ingestMailHandler = $app->container()->get(IngestMailHandler::class);
     $myTasks = static fn (?string $status = null) => array_values(array_filter(
         $queue->all($status),
         static fn (array $t) => in_array($t['task_type'], [$taskOkType, $taskFailType], true),
@@ -116,6 +121,8 @@ try {
     $dispatcher = new Dispatcher($pdo, $queue, $settings, $activity, [
         $taskOkType => $okHandler,
         $reconcileHandler->type() => $reconcileHandler,
+        $sendMailHandler->type() => $sendMailHandler,
+        $ingestMailHandler->type() => $ingestMailHandler,
     ]);
     $dispatcher->run();
     $check($okHandler->calls === 1, 'the matching handler is invoked exactly once');

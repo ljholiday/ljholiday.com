@@ -19,7 +19,8 @@
     "scripts": {
         "test": "php tests/run.php",
         "test:business": "php tests/business.php",
-        "test:commerce": "php tests/commerce.php"
+        "test:commerce": "php tests/commerce.php",
+        "test:communications": "php tests/communications.php"
     },
     "config": {
         "sort-packages": true
