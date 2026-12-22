@@ -69,6 +69,10 @@ final class AgentReasoningHandler implements TaskHandler
                 $this->reasonAbout($objective);
             } catch (DomainException $error) {
                 // Suspended, or a budget ceiling reached: nothing else will succeed this cycle either.
+                if (str_contains($error->getMessage(), 'total authorized operating capital')) {
+                    $this->notifyCapitalDepletedOnce();
+                }
+
                 break;
             } catch (Throwable $error) {
                 $this->activity->record(
@@ -85,6 +89,29 @@ final class AgentReasoningHandler implements TaskHandler
         }
 
         $this->queue->enqueue($this->type(), [], 'discretionary', gmdate('Y-m-d H:i:s', time() + self::NEXT_RUN_DELAY_SECONDS));
+    }
+
+    /**
+     * Notifies the owner the first time the total operating capital ceiling is found exhausted
+     * at its current value, not on every later reasoning cycle that hits the same wall --
+     * deduped by remembering which ceiling value was last notified about, which self-resets the
+     * moment the owner raises (or lowers) total_operating_capital_cents to anything else, with
+     * no separate reset step required anywhere a budget can be changed.
+     */
+    private function notifyCapitalDepletedOnce(): void
+    {
+        $currentCeiling = $this->settings->get('total_operating_capital_cents', '0');
+        if ($this->settings->get('capital_depleted_notified_for') === $currentCeiling) {
+            return;
+        }
+
+        $this->settings->set('capital_depleted_notified_for', (string) $currentCeiling);
+        $this->activity->record(
+            category: 'system',
+            summary: "Operating capital is depleted at the current ceiling of {$currentCeiling} cents.",
+            level: 'error',
+            requiresOwnerAttention: true,
+        );
     }
 
     /** @param array<string, mixed> $objective */

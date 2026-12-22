@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace LjHoliday\App\Commerce;
 
 use DomainException;
+use LjHoliday\App\Business\ActivityLog;
 use LjHoliday\App\Business\LedgerRepository;
 use LjHoliday\App\Business\ProductRepository;
 use RuntimeException;
@@ -22,6 +23,7 @@ final class FulfillmentService
         private readonly OrderRepository $orders,
         private readonly ProductRepository $products,
         private readonly LedgerRepository $ledger,
+        private readonly ActivityLog $activity,
     ) {
     }
 
@@ -74,6 +76,16 @@ final class FulfillmentService
                 source: 'stripe',
                 externalReference: $intent !== '' ? $intent : null,
             );
+
+            if ($this->ledger->isFirstEverRevenue()) {
+                $this->activity->record(
+                    category: 'commerce',
+                    summary: "First paying customer: order #{$orderId} ({$product['slug']}).",
+                    subjectType: 'order',
+                    subjectId: (string) $orderId,
+                    requiresOwnerAttention: true,
+                );
+            }
         }
 
         return 'paid';

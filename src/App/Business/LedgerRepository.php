@@ -134,6 +134,12 @@ final class LedgerRepository
         return array_map(static fn (array $row): string => (string) $row['external_reference'], $statement->fetchAll());
     }
 
+    /** Call only right after recording a new revenue entry: true exactly when that was the first one ever. */
+    public function isFirstEverRevenue(): bool
+    {
+        return (int) $this->db->query("SELECT COUNT(*) FROM ledger_entries WHERE entry_type = 'revenue'")->fetchColumn() === 1;
+    }
+
     /** @return list<array{id: int, entry_type: string, amount_cents: int, description: string, source: string, product_slug: string|null, occurred_at: string}> */
     public function recent(int $limit = 25): array
     {
