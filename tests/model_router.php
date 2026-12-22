@@ -25,6 +25,7 @@ use LjHoliday\App\Agent\ModelRouter;
 use LjHoliday\App\Agent\ModelTier;
 use LjHoliday\App\Agent\UnavailableAiProvider;
 use LjHoliday\App\Business\ActivityLog;
+use LjHoliday\App\Business\AdministrativeExpenseRepository;
 use LjHoliday\App\Business\LedgerRepository;
 use LjHoliday\App\Business\OperationalSettings;
 
@@ -351,6 +352,7 @@ try {
         $settings,
         $app->container()->get(ActivityLog::class),
         $app->container()->get(LedgerRepository::class),
+        $app->container()->get(AdministrativeExpenseRepository::class),
     );
 
     $beforeFallbackCost = $proposals->costTodayCents();
@@ -371,6 +373,7 @@ try {
         $settings,
         $app->container()->get(ActivityLog::class),
         $app->container()->get(LedgerRepository::class),
+        $app->container()->get(AdministrativeExpenseRepository::class),
     );
     $beforeUnavailableCost = $proposals->costTodayCents();
     $countBefore = count($proposals->recent(50));

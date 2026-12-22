@@ -23,6 +23,7 @@
         "test:communications": "php tests/communications.php",
         "test:agent": "php tests/agent.php",
         "test:model-router": "php tests/model_router.php",
+        "test:administrative-expenses": "php tests/administrative_expenses.php",
         "test:shelfpress": "php tests/shelfpress.php",
         "test:stripe-verify": "php tests/stripe_verify.php",
         "test:e2e": "php tests/e2e.php"

@@ -123,6 +123,7 @@ use LjHoliday\App\Agent\ProspectRepository;
 use LjHoliday\App\Agent\ResearchEvidenceRepository;
 use LjHoliday\App\Agent\SearchProvider;
 use LjHoliday\App\Business\ActivityLog;
+use LjHoliday\App\Business\AdministrativeExpenseRepository;
 use LjHoliday\App\Business\LedgerRepository;
 use LjHoliday\App\Business\OperationalSettings;
 use LjHoliday\App\Business\ProductRepository;
@@ -593,6 +594,7 @@ try {
                 $proposals,
                 $settings,
                 $app->container()->get(LedgerRepository::class),
+                $app->container()->get(AdministrativeExpenseRepository::class),
                 50.0, // a deliberately nonzero per-query cost, to prove it is actually reserved
             ),
             $app->container()->get(StripeProductService::class),
@@ -602,6 +604,7 @@ try {
         $settings,
         $activity,
         $app->container()->get(LedgerRepository::class),
+        $app->container()->get(AdministrativeExpenseRepository::class),
     );
     $settings->set('ai_daily_budget_cents', (string) ($proposals->costTodayCents() + 10)); // enough headroom for the AI call's own few-cent estimate, not enough left over for a 50-cent query
     $respond($anthropicResponse(['action_type' => 'research_market', 'action_payload' => ['query' => 'test-phase4 should not run either', 'objective_id' => $researchObjectiveId], 'rationale' => 'n/a']));
@@ -808,6 +811,7 @@ try {
         $settings,
         $activity,
         $app->container()->get(LedgerRepository::class),
+        $app->container()->get(AdministrativeExpenseRepository::class),
     );
     $threwUncertain = false;
     try {
