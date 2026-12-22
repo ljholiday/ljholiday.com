@@ -105,13 +105,21 @@ final class ProductRepository
     public function all(?string $status = null): array
     {
         if ($status === null) {
-            return $this->db->query('SELECT * FROM products ORDER BY slug')->fetchAll();
+            $rows = $this->db->query('SELECT * FROM products ORDER BY slug')->fetchAll();
+        } else {
+            $statement = $this->db->prepare('SELECT * FROM products WHERE status = ? ORDER BY slug');
+            $statement->execute([$status]);
+            $rows = $statement->fetchAll();
         }
 
-        $statement = $this->db->prepare('SELECT * FROM products WHERE status = ? ORDER BY slug');
-        $statement->execute([$status]);
+        // Decoded here, not left as a raw JSON string, exactly like find()/findById() --
+        // otherwise isset($product['metadata']['x']) on a string silently and wrongly
+        // evaluates to false for every key, rather than erroring loudly.
+        return array_map(static function (array $row): array {
+            $row['metadata'] = json_decode((string) $row['metadata'], true, flags: JSON_THROW_ON_ERROR);
 
-        return $statement->fetchAll();
+            return $row;
+        }, $rows);
     }
 
     public function isReservedSlug(string $slug): bool
