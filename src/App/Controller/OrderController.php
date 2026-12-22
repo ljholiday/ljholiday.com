@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace LjHoliday\App\Controller;
 
+use LjHoliday\App\Agent\Artifacts\ArtifactGeneratorRegistry;
 use LjHoliday\App\Business\ProductRepository;
 use LjHoliday\App\Commerce\FulfillmentService;
 use LjHoliday\App\Commerce\OrderRepository;
@@ -21,6 +22,7 @@ final class OrderController
         private readonly ProductRepository $products,
         private readonly FulfillmentService $fulfillment,
         private readonly View $view,
+        private readonly ArtifactGeneratorRegistry $artifactGenerators,
     ) {
     }
 
@@ -74,8 +76,15 @@ final class OrderController
 
         $contents = (string) file_get_contents($absolute);
 
+        // Legacy metadata (a product created before artifact_format existed) has no recorded
+        // format at all -- it is, and always was, a markdown.text deliverable, the only format
+        // that ever existed before this registry did.
+        $formatKey = (string) ($product['metadata']['artifact_format'] ?? 'markdown.text');
+        $generatorSpec = $this->artifactGenerators->find($formatKey);
+        $contentType = $generatorSpec?->contentType ?? 'application/octet-stream';
+
         return new Response($contents, 200, [
-            'Content-Type' => 'application/octet-stream',
+            'Content-Type' => $contentType,
             'Content-Disposition' => 'attachment; filename="' . basename($absolute) . '"',
             'Content-Length' => (string) strlen($contents),
         ]);

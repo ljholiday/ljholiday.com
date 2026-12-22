@@ -168,6 +168,7 @@ try {
     $download = $orderController->download(new Request('GET', "/orders/{$orderA['access_key']}/download"), $orderA['access_key']);
     $check($download->status() === 200 && $download->body() === $downloadContents, 'a paid order can download its product file');
     $check(str_contains($download->headers()['Content-Disposition'] ?? '', 'test-phase2-widget.txt'), 'the download is served as an attachment');
+    $check(str_starts_with($download->headers()['Content-Type'] ?? '', 'text/plain'), 'a product with no artifact_format recorded (every product created before the generator registry existed) still serves the correct, real markdown.text content type');
 
     // --- Signed webhook fulfillment, for a second order ---
     $checkout->create($product, '127.0.0.1');
