@@ -66,4 +66,13 @@ return [
             'mailbox' => $env('IMAP_MAILBOX', 'INBOX'),
         ],
     ],
+    'agent' => [
+        'ai_api_key' => $env('AI_API_KEY', ''),
+        // Loopback-only, for tests/agent.php. Leave blank in production.
+        'ai_api_base' => $env('AI_API_BASE', 'https://api.anthropic.com'),
+        'ai_model' => $env('AI_MODEL', ''),
+        'ai_max_tokens' => (int) $env('AI_MAX_TOKENS', '1024'),
+        'ai_input_price_cents_per_1k' => (float) $env('AI_INPUT_PRICE_CENTS_PER_1K', '0'),
+        'ai_output_price_cents_per_1k' => (float) $env('AI_OUTPUT_PRICE_CENTS_PER_1K', '0'),
+    ],
 ];
