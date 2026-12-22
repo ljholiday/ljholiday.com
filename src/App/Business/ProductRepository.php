@@ -12,8 +12,9 @@ final class ProductRepository
 {
     /** Single-segment paths the framework, public assets or future system routes already own. */
     private const RESERVED_SLUGS = [
-        '', 'admin', 'api', 'assets', 'console', 'cron', 'favicon.ico',
-        'hello', 'private', 'public', 'robots.txt', 'sitemap.xml', 'storage', 'vendor',
+        '', 'admin', 'api', 'assets', 'buy', 'console', 'cron', 'favicon.ico',
+        'hello', 'orders', 'private', 'public', 'robots.txt', 'sitemap.xml',
+        'storage', 'stripe', 'vendor',
     ];
 
     public function __construct(private readonly PDO $db)
@@ -59,8 +60,20 @@ final class ProductRepository
     /** @return array<string, mixed>|null */
     public function find(string $slug): ?array
     {
-        $statement = $this->db->prepare('SELECT * FROM products WHERE slug = ?');
-        $statement->execute([$slug]);
+        return $this->findOneWhere('slug = ?', [$slug]);
+    }
+
+    /** @return array<string, mixed>|null */
+    public function findById(int $id): ?array
+    {
+        return $this->findOneWhere('id = ?', [$id]);
+    }
+
+    /** @param list<mixed> $parameters */
+    private function findOneWhere(string $where, array $parameters): ?array
+    {
+        $statement = $this->db->prepare("SELECT * FROM products WHERE {$where}");
+        $statement->execute($parameters);
 
         $product = $statement->fetch();
         if ($product === false) {
