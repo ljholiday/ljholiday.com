@@ -6,13 +6,16 @@ namespace LjHoliday\App\Agent;
 
 use DomainException;
 use LjHoliday\App\Business\ActivityLog;
+use LjHoliday\App\Business\LedgerRepository;
 use LjHoliday\App\Business\OperationalSettings;
 use Throwable;
 
 /**
  * The reasoning/execution split: a provider proposes one action for a task; this validates
- * authorization (suspension, the daily AI spending ceiling) and the action's own payload
- * before anything executes. The provider never executes anything itself.
+ * authorization (suspension, both budget ceilings) and the action's own payload before
+ * anything executes. The provider never executes anything itself, and never chooses who an
+ * action's output is sent to -- $context is supplied by the calling code, not the model, and
+ * is what the executor trusts for any recipient-identifying field.
  */
 final class AgentService
 {
@@ -23,25 +26,23 @@ final class AgentService
         private readonly AgentActionExecutor $executor,
         private readonly OperationalSettings $settings,
         private readonly ActivityLog $activity,
+        private readonly LedgerRepository $ledger,
     ) {
     }
 
     /**
      * Proposes and, if authorized, executes one action for a task. Returns the final proposal
      * row. Discretionary by nature: held while the owner has suspended new activity, and
-     * refused outright once today's AI spending has reached its ceiling.
+     * refused outright once either budget ceiling would be exceeded -- checked and reserved
+     * atomically, before the provider is ever called.
      *
-     * @param array<string, mixed> $context
-     * @return array<string, mixed>
+     * @param array<string, mixed> $context caller-supplied and trusted; shown to the model for
+     *     reference, but also the sole source the executor uses for any recipient field
      */
     public function act(string $taskType, string $prompt, array $context): array
     {
         if ($this->settings->isSuspended()) {
             throw new DomainException('The owner has suspended discretionary activity.');
-        }
-        $dailyBudgetCents = (int) $this->settings->get('ai_daily_budget_cents', '0');
-        if ($this->proposals->costTodayCents() >= $dailyBudgetCents) {
-            throw new DomainException('Today\'s AI spending ceiling has been reached.');
         }
 
         $provider = $this->providers[$taskType] ?? $this->providers['default'] ?? null;
@@ -49,17 +50,47 @@ final class AgentService
             throw new DomainException("No AI provider configured for task type: {$taskType}");
         }
 
-        $proposalId = $this->proposals->record($taskType, $context, $provider->name(), '');
+        $promptCharLength = strlen($prompt) + strlen(json_encode($context, JSON_THROW_ON_ERROR));
+        $estimatedMaxCostCents = $provider->estimateMaxCostCents($promptCharLength);
+
+        $dailyBudgetCents = (float) $this->settings->get('ai_daily_budget_cents', '0');
+        $totalCapitalCents = (float) $this->settings->get('total_operating_capital_cents', '0');
+        $ledgerExpenseCents = (float) $this->ledger->totals()['expense_cents'];
+
+        $proposalId = $this->proposals->reserve(
+            $taskType,
+            $context,
+            $provider->name(),
+            $estimatedMaxCostCents,
+            $dailyBudgetCents,
+            $totalCapitalCents,
+            $ledgerExpenseCents,
+        );
 
         try {
             $proposal = $provider->propose($taskType, $prompt, $context);
+        } catch (AiProviderException $error) {
+            $this->proposals->settleFailedCall($proposalId, $error->incurredCostCents);
+            $this->proposals->markFailed($proposalId, 'Provider call failed: ' . $error->getMessage());
+
+            throw $error;
         } catch (Throwable $error) {
+            $this->proposals->settleFailedCall($proposalId, 0.0);
             $this->proposals->markFailed($proposalId, 'Provider call failed: ' . $error->getMessage());
 
             throw $error;
         }
 
-        $this->proposals->fillProposal($proposalId, $proposal);
+        $this->proposals->settle(
+            $proposalId,
+            $proposal['action_type'],
+            $proposal['action_payload'],
+            $proposal['rationale'],
+            $proposal['model'],
+            $proposal['prompt_tokens'],
+            $proposal['completion_tokens'],
+            $proposal['cost_cents'],
+        );
 
         if (!in_array($proposal['action_type'], AgentActionExecutor::ACTION_TYPES, true)) {
             $this->reject($proposalId, "Unknown action type: {$proposal['action_type']}");
@@ -68,7 +99,7 @@ final class AgentService
         }
 
         try {
-            $this->executor->execute($proposal['action_type'], $proposal['action_payload']);
+            $this->executor->execute($proposal['action_type'], $proposal['action_payload'], $context);
         } catch (DomainException $error) {
             $this->reject($proposalId, $error->getMessage());
 
