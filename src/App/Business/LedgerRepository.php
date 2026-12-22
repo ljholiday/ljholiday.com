@@ -134,6 +134,22 @@ final class LedgerRepository
         return array_map(static fn (array $row): string => (string) $row['external_reference'], $statement->fetchAll());
     }
 
+    /** @return list<array{id: int, entry_type: string, amount_cents: int, description: string, source: string, product_slug: string|null, occurred_at: string}> */
+    public function recent(int $limit = 25): array
+    {
+        $statement = $this->db->prepare(
+            "SELECT l.id, l.entry_type, l.amount_cents, l.description, l.source, p.slug AS product_slug, l.occurred_at
+             FROM ledger_entries l
+             LEFT JOIN products p ON p.id = l.product_id
+             ORDER BY l.occurred_at DESC, l.id DESC
+             LIMIT ?",
+        );
+        $statement->bindValue(1, $limit, PDO::PARAM_INT);
+        $statement->execute();
+
+        return $statement->fetchAll();
+    }
+
     /** Sum already recorded under external references starting with this prefix -- used to compute a delta against a provider's current cumulative figure (e.g. total refunded) without double-counting what a prior sweep already recorded. */
     public function sumByReferencePrefix(string $prefix): int
     {
