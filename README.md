@@ -17,6 +17,7 @@ composer test
 composer test:business
 composer test:commerce
 composer test:communications
+composer test:agent
 ```
 
 The web document root must be `public/`. Application routes live in `routes/web.php`.
@@ -31,6 +32,7 @@ The web document root must be `public/`. Application routes live in `routes/web.
   - `src/App/Tasks/` — the persistent task queue and its dispatcher.
   - `src/App/Commerce/` — Stripe Checkout, order fulfillment and refund/dispute handling.
   - `src/App/Communications/` — the shared `sales@`/`support@`/`info@` mailbox: IMAP ingestion, outbound mail, conversation threading and suppression.
+  - `src/App/Agent/` — the AI provider interface, proposal cost/usage ledger, and the closed set of actions a proposal may actually execute.
 - `config/config.php` is the only code that reads deployment environment values.
 - `templates/` contains server-rendered views.
 - `migrations/` holds numbered, checksummed SQL files applied by `bin/console migrate:up`.
@@ -106,6 +108,30 @@ resolved per message, not per connection.
   outbound authorization against a local mail-spool fixture and a loopback
   IMAP fixture (`tests/fixtures/imap-server.php`); no network access or real
   mailbox credentials are used.
+
+## Autonomous agent (Phase 4)
+
+The model never executes anything directly. It proposes one action from a
+fixed, closed list; `AgentService` validates authorization before any of it
+runs.
+
+- `AgentService::act(taskType, prompt, context)` refuses to call the
+  provider at all if the owner has suspended discretionary activity, or if
+  today's AI spending has already reached `ai_daily_budget_cents` (an
+  `OperationalSettings` value defaulting to 0 — no budget means no calls).
+- The only actions a proposal can execute are `reply` (composes through
+  Phase 3's `OutboundMessageService`) and `note` (an activity-log entry
+  only). Anything else, or a reply payload that fails validation, is
+  recorded `rejected`, never run.
+- `AnthropicProvider` calls the Anthropic Messages API and requires its
+  reply to be exactly the proposal contract as JSON; a malformed or
+  non-JSON reply is recorded `failed`, never trusted.
+- `bin/console agent:act TASK_TYPE PROMPT ['{"json":"context"}']`,
+  `bin/console agent:proposals`.
+- `composer test:agent` runs the full authorization and action pipeline
+  against a loopback fixture standing in for the Anthropic API
+  (`tests/fixtures/anthropic-server.php`); no network access or real AI
+  credential is used.
 
 ## Adding a page
 

@@ -138,15 +138,43 @@ Blocked only on the dedicated business mailbox itself: until its IMAP/SMTP
 credentials are provisioned, `IMAP_HOST` stays blank and `email.ingest` runs
 as a harmless no-op on its normal schedule.
 
-## Phase 4 — Autonomous agent
+## Phase 4 — Autonomous agent (implemented)
 
-A reasoning/execution split: an AI provider interface (configurable per task,
-with cost/usage accounting) proposes actions; `OperationalSettings`,
-`ProductRepository` and the ledger validate authorization, budget and
-business rules before anything executes through the task queue. No shell
-access, raw credentials, or arbitrary SQL for the model. Needs a hosted AI API
-credential; the interface and the queue it proposes work into are Phase 1
-infrastructure already.
+The reasoning/execution split: `AiProvider` proposes one action for a task;
+`AgentService` validates authorization before anything executes, and the
+model's output is never code, SQL or a shell command — only an
+`action_type` from a fixed, closed list plus a small, type-checked payload.
+
+- `agent_proposals` table (migration 004) — every proposal, decided or not:
+  its task, context, provider, model, token counts and cost, so usage and
+  spend are fully accounted for whether or not a proposal was ever executed.
+- `AgentService::act()` — checks `OperationalSettings` suspension and
+  today's cumulative cost against `ai_daily_budget_cents` (an owner-set
+  runtime setting, defaulting to 0: no budget means no provider call is ever
+  attempted) before calling the provider at all. A malformed or
+  unrecognized-action reply is never trusted: it is recorded `failed` or
+  `rejected`, and nothing it named ever runs.
+- `AgentActionExecutor` — the closed action set: `reply` (composes through
+  Phase 3's `OutboundMessageService`, reusing its own suppression/
+  authorization checks and its conversation) and `note` (an activity-log
+  entry only, for when no action is warranted). Any other `action_type` is
+  rejected before execution.
+- `AnthropicProvider` — the one real `AiProvider` implemented today, calling
+  the Anthropic Messages API and requiring its reply to be exactly the
+  proposal contract as JSON. `AI_API_BASE` is overridable so tests run
+  against a loopback fixture instead of the real API.
+- `bin/console agent:act TASK_TYPE PROMPT ['{"json":"context"}']`,
+  `agent:proposals`. `preflight` additionally checks that a non-zero AI
+  budget has `AI_API_KEY`/`AI_MODEL` actually configured.
+
+Tested by `composer test:agent` against a loopback fixture standing in for
+the Anthropic Messages API — no network access and no real AI credential.
+Covers the suspension and spending-ceiling checks both blocking a call
+before it happens, a `note` action, a `reply` action that reuses Phase 3's
+real outbound pipeline, a malformed provider reply, an unrecognized action
+type, and a reply naming a conversation that does not exist. Blocked only on
+a real hosted AI credential, confirmation of which provider to use in
+production, and the owner setting a non-zero `ai_daily_budget_cents`.
 
 ## Phase 5 — Shelfpress commercial operation
 
@@ -188,7 +216,11 @@ Nothing below blocks further development; each unblocks exactly the phase named.
 - **Phase 3:** a dedicated mailbox (IMAP/SMTP credentials) receiving copies of
   `sales@`, `support@`, `info@` — alongside the existing personal forwarding,
   not replacing it.
-- **Phase 4:** a hosted AI API credential, and confirmation of which provider.
+- **Phase 4:** an Anthropic API key (`AnthropicProvider` is implemented
+  against it already; confirm if a different provider is actually wanted),
+  and the owner setting a non-zero `ai_daily_budget_cents`
+  (`bin/console settings:set ai_daily_budget_cents <cents>`) once ready for
+  the agent to actually spend on inference.
 - **Production, when ready:** GreenGeeks (chi208) deployment access, the
   production `.env` values for the above, and explicit authorization to push
   to `origin/main` and pull on production — none of this repository's local
