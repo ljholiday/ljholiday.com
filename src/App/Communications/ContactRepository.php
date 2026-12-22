@@ -27,4 +27,15 @@ final class ContactRepository
 
         return $select->fetch();
     }
+
+    /** @return array<string, mixed>|null */
+    public function find(int $id): ?array
+    {
+        $select = $this->db->prepare('SELECT * FROM contacts WHERE id = ?');
+        $select->execute([$id]);
+
+        $contact = $select->fetch();
+
+        return $contact === false ? null : $contact;
+    }
 }
