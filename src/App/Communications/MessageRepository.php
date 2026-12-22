@@ -49,13 +49,14 @@ final class MessageRepository
         string $to,
         string $subject,
         string $body,
+        string $category = 'fulfillment',
     ): int {
         $statement = $this->db->prepare(
             "INSERT INTO messages
-                (conversation_id, direction, message_id, in_reply_to, email_from, email_to, subject, body_text, status, occurred_at)
-             VALUES (?, 'outbound', ?, ?, ?, ?, ?, ?, 'queued', NOW())",
+                (conversation_id, direction, category, message_id, in_reply_to, email_from, email_to, subject, body_text, status, occurred_at)
+             VALUES (?, 'outbound', ?, ?, ?, ?, ?, ?, ?, 'queued', NOW())",
         );
-        $statement->execute([$conversationId, $messageId, $inReplyTo, $from, $to, $subject, $body]);
+        $statement->execute([$conversationId, $category, $messageId, $inReplyTo, $from, $to, $subject, $body]);
 
         return (int) $this->db->lastInsertId();
     }

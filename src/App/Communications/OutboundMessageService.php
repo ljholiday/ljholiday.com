@@ -30,7 +30,11 @@ final class OutboundMessageService
         string $body,
         ?int $conversationId = null,
         ?string $inReplyTo = null,
+        string $category = 'fulfillment',
     ): int {
+        if (!in_array($category, ['fulfillment', 'discretionary'], true)) {
+            throw new DomainException("Unknown correspondence category: {$category}");
+        }
         if (!$this->outboundEnabled) {
             throw new DomainException('Outbound mail is disabled for this environment.');
         }
@@ -63,9 +67,10 @@ final class OutboundMessageService
             $toEmail,
             $subject,
             $body,
+            $category,
         );
 
-        $this->queue->enqueue('email.outbound', ['message_id' => $messageDbId], 'fulfillment');
+        $this->queue->enqueue('email.outbound', ['message_id' => $messageDbId], $category);
 
         return $messageDbId;
     }
