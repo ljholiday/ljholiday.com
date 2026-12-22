@@ -15,6 +15,7 @@ use LjHoliday\App\Business\ActivityLog;
 use LjHoliday\App\Business\AdministrativeExpenseRepository;
 use LjHoliday\App\Business\LedgerRepository;
 use LjHoliday\App\Business\OperationalSettings;
+use LjHoliday\App\Business\OwnerNotificationService;
 use LjHoliday\App\Business\ProductRepository;
 use LjHoliday\App\Communications\Mailer;
 use LjHoliday\App\Communications\OutboundMessageService;
@@ -25,6 +26,9 @@ use LjHoliday\App\Commerce\ShelfpressReconciliationService;
 use LjHoliday\App\Commerce\StripeGateway;
 use LjHoliday\App\Tasks\Handlers\AgentReasoningHandler;
 use LjHoliday\App\Tasks\Handlers\IngestMailHandler;
+use LjHoliday\App\Tasks\Handlers\OwnerNotificationDailyHandler;
+use LjHoliday\App\Tasks\Handlers\OwnerNotificationImmediateHandler;
+use LjHoliday\App\Tasks\Handlers\OwnerNotificationSixHourlyHandler;
 use LjHoliday\App\Tasks\Handlers\PruneActivityLogHandler;
 use LjHoliday\App\Tasks\Handlers\ReconcileOrdersHandler;
 use LjHoliday\App\Tasks\Handlers\ReconcileShelfpressHandler;
@@ -511,6 +515,9 @@ $commands = [
             $app->container()->get(IngestMailHandler::class),
             $app->container()->get(AgentReasoningHandler::class),
             $app->container()->get(ReconcileShelfpressHandler::class),
+            $app->container()->get(OwnerNotificationImmediateHandler::class),
+            $app->container()->get(OwnerNotificationSixHourlyHandler::class),
+            $app->container()->get(OwnerNotificationDailyHandler::class),
         ];
         $dispatcher = new Dispatcher(
             $pdo,
@@ -738,6 +745,24 @@ $commands = [
             . "permission set this application needs.\n";
 
         return $failed ? 1 : 0;
+    },
+
+    // Sends one real test email through the same path the six-hourly/daily/immediate owner
+    // reports use, so the owner can confirm OWNER_NOTIFICATION_EMAIL is actually reachable
+    // without waiting for a scheduled report or a real critical event.
+    'owner_notification:test' => static function () use ($app): int {
+        $sent = $app->container()->get(OwnerNotificationService::class)->send(
+            'Test notification',
+            "This is a test of LJHoliday's owner-notification email delivery.\n\nIf you received this, delivery is working.",
+        );
+        if (!$sent) {
+            fwrite(STDERR, "Not sent: OWNER_NOTIFICATION_EMAIL is not configured (or not a valid address).\n");
+
+            return 1;
+        }
+        echo "Sent.\n";
+
+        return 0;
     },
 ];
 
