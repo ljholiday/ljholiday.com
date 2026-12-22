@@ -3,14 +3,224 @@
 
 declare(strict_types=1);
 
-$app = require dirname(__DIR__) . '/bootstrap/app.php';
-$command = $argv[1] ?? 'help';
+use LjHoliday\App\Business\ActivityLog;
+use LjHoliday\App\Business\LedgerRepository;
+use LjHoliday\App\Business\OperationalSettings;
+use LjHoliday\App\Business\ProductRepository;
+use LjHoliday\App\Database\Migrator;
+use LjHoliday\App\Tasks\Dispatcher;
+use LjHoliday\App\Tasks\Handlers\PruneActivityLogHandler;
+use LjHoliday\App\Tasks\TaskQueue;
 
-if ($command === 'route:list') {
-    foreach ($app->router()->routes() as $route) {
-        printf("%-6s %-24s %s\n", $route->method, $route->path, $route->name ?? '');
-    }
-    exit(0);
+if (PHP_SAPI !== 'cli') {
+    exit(64);
 }
 
-fwrite(STDOUT, "Available commands:\n  route:list\n");
+$app = require dirname(__DIR__) . '/bootstrap/app.php';
+$command = $argv[1] ?? 'help';
+$args = array_slice($argv, 2);
+
+/** @var array<string, callable(array<int, string>): int> $commands */
+$commands = [
+    'route:list' => static function () use ($app): int {
+        foreach ($app->router()->routes() as $route) {
+            printf("%-6s %-24s %s\n", $route->method, $route->path, $route->name ?? '');
+        }
+
+        return 0;
+    },
+
+    'migrate:status' => static function () use ($app): int {
+        $migrator = new Migrator($app->container()->get(PDO::class), dirname(__DIR__) . '/migrations', (string) $app->config('database.migration_name_pattern'));
+        foreach ($migrator->status() as $row) {
+            printf("%-10s %s\n", $row['applied'] ? 'applied' : 'pending', $row['migration']);
+        }
+
+        return 0;
+    },
+
+    'migrate:up' => static function () use ($app): int {
+        $migrator = new Migrator($app->container()->get(PDO::class), dirname(__DIR__) . '/migrations', (string) $app->config('database.migration_name_pattern'));
+        $ran = $migrator->up();
+        echo $ran === 0 ? "No pending migrations.\n" : "Applied {$ran} migration(s).\n";
+
+        return 0;
+    },
+
+    'product:list' => static function (array $args) use ($app): int {
+        $status = $args[0] ?? null;
+        $products = $app->container()->get(ProductRepository::class)->all($status);
+        foreach ($products as $product) {
+            printf("%-10s %-20s %-10s %s\n", $product['status'], $product['slug'], $product['product_type'], $product['name']);
+        }
+
+        return 0;
+    },
+
+    'product:create' => static function (array $args) use ($app): int {
+        [$slug, $name, $type, $metadataJson] = $args + [null, null, null, '{}'];
+        if ($slug === null || $name === null || $type === null) {
+            fwrite(STDERR, "Usage: product:create SLUG NAME TYPE ['{\"json\":\"metadata\"}']\n");
+
+            return 64;
+        }
+        $metadata = json_decode($metadataJson, true, flags: JSON_THROW_ON_ERROR);
+        $id = $app->container()->get(ProductRepository::class)->create($slug, $name, $type, $metadata);
+        echo "Created product #{$id} ({$slug}) as draft.\n";
+
+        return 0;
+    },
+
+    'product:publish' => static function (array $args) use ($app): int {
+        $app->container()->get(ProductRepository::class)->publish($args[0] ?? '');
+        echo "Published {$args[0]}.\n";
+
+        return 0;
+    },
+
+    'product:retire' => static function (array $args) use ($app): int {
+        $app->container()->get(ProductRepository::class)->retire($args[0] ?? '');
+        echo "Retired {$args[0]}.\n";
+
+        return 0;
+    },
+
+    'ledger:report' => static function () use ($app): int {
+        $ledger = $app->container()->get(LedgerRepository::class);
+        echo json_encode([
+            'totals' => $ledger->totals(),
+            'by_product' => $ledger->totalsByProduct(),
+        ], JSON_THROW_ON_ERROR | JSON_PRETTY_PRINT), "\n";
+
+        return 0;
+    },
+
+    'task:enqueue' => static function (array $args) use ($app): int {
+        [$type, $category, $payloadJson] = $args + [null, 'discretionary', '{}'];
+        if ($type === null) {
+            fwrite(STDERR, "Usage: task:enqueue TYPE [fulfillment|discretionary] ['{\"json\":\"payload\"}']\n");
+
+            return 64;
+        }
+        $payload = json_decode($payloadJson, true, flags: JSON_THROW_ON_ERROR);
+        $id = $app->container()->get(TaskQueue::class)->enqueue($type, $payload, $category);
+        echo "Enqueued task #{$id} ({$type}, {$category}).\n";
+
+        return 0;
+    },
+
+    'task:list' => static function (array $args) use ($app): int {
+        $tasks = $app->container()->get(TaskQueue::class)->all($args[0] ?? null);
+        foreach ($tasks as $task) {
+            printf("#%-5d %-10s %-10s %-24s attempts=%d/%d run_at=%s\n", $task['id'], $task['status'], $task['category'], $task['task_type'], $task['attempts'], $task['max_attempts'], $task['run_at']);
+        }
+
+        return 0;
+    },
+
+    // The single cron entry point: `php bin/console queue:work`, scheduled at the shortest
+    // interval the host allows. Safe to invoke concurrently; overlapping runs no-op.
+    'queue:work' => static function () use ($app): int {
+        $pdo = $app->container()->get(PDO::class);
+        $pruneHandler = new PruneActivityLogHandler($pdo);
+        $dispatcher = new Dispatcher(
+            $pdo,
+            $app->container()->get(TaskQueue::class),
+            $app->container()->get(OperationalSettings::class),
+            $app->container()->get(ActivityLog::class),
+            [$pruneHandler->type() => $pruneHandler],
+        );
+        $result = $dispatcher->run();
+        printf("ran=%d failed=%d suspended=%s\n", $result['ran'], $result['failed'], $result['skipped_suspended'] ? 'yes' : 'no');
+
+        return $result['failed'] > 0 ? 1 : 0;
+    },
+
+    'settings:get' => static function (array $args) use ($app): int {
+        $value = $app->container()->get(OperationalSettings::class)->get($args[0] ?? '');
+        echo ($value ?? '(unset)') . "\n";
+
+        return 0;
+    },
+
+    'settings:set' => static function (array $args) use ($app): int {
+        $app->container()->get(OperationalSettings::class)->set($args[0] ?? '', $args[1] ?? '');
+        echo "Set {$args[0]} = {$args[1]}.\n";
+
+        return 0;
+    },
+
+    'suspend' => static function () use ($app): int {
+        $app->container()->get(OperationalSettings::class)->suspend();
+        $app->container()->get(ActivityLog::class)->record('system', 'Owner suspended new discretionary activity.', level: 'warning');
+        echo "Suspended. Fulfillment of existing obligations continues; discretionary tasks are held.\n";
+
+        return 0;
+    },
+
+    'resume' => static function () use ($app): int {
+        $app->container()->get(OperationalSettings::class)->resume();
+        $app->container()->get(ActivityLog::class)->record('system', 'Owner resumed discretionary activity.');
+        echo "Resumed.\n";
+
+        return 0;
+    },
+
+    'activity:attention' => static function () use ($app): int {
+        foreach ($app->container()->get(ActivityLog::class)->pendingOwnerAttention() as $entry) {
+            printf("[%s] %s: %s\n", $entry['occurred_at'], $entry['level'], $entry['summary']);
+        }
+
+        return 0;
+    },
+
+    'preflight' => static function () use ($app): int {
+        $failures = [];
+
+        if (PHP_VERSION_ID < 80200 || !extension_loaded('pdo_mysql')) {
+            $failures[] = 'Use PHP 8.2 or newer with pdo_mysql.';
+        }
+
+        try {
+            $pdo = $app->container()->get(PDO::class);
+            $pdo->query('SELECT 1 FROM products LIMIT 0');
+            $pdo->query('SELECT 1 FROM ledger_entries LIMIT 0');
+            $pdo->query('SELECT 1 FROM tasks LIMIT 0');
+            $pdo->query('SELECT 1 FROM activity_log LIMIT 0');
+            $pdo->query('SELECT 1 FROM operational_settings LIMIT 0');
+        } catch (Throwable $error) {
+            $failures[] = 'Database schema is incomplete. Run: php bin/console migrate:up';
+        }
+
+        $environment = $app->config('app.environment');
+        $url = (string) $app->config('app.url');
+        if (!in_array($environment, ['development', 'production'], true)) {
+            $failures[] = "Unknown APP_ENV: {$environment}";
+        }
+        if ($environment === 'production' && !str_starts_with($url, 'https://')) {
+            $failures[] = 'Production requires an HTTPS APP_URL.';
+        }
+
+        if ($failures !== []) {
+            fwrite(STDERR, "FAIL\n" . implode("\n", $failures) . "\n");
+
+            return 1;
+        }
+
+        echo "PASS PHP, database schema and application configuration.\n";
+
+        return 0;
+    },
+];
+
+if (isset($commands[$command])) {
+    try {
+        exit($commands[$command]($args));
+    } catch (DomainException $error) {
+        fwrite(STDERR, $error->getMessage() . "\n");
+        exit(1);
+    }
+}
+
+fwrite(STDOUT, "Available commands:\n  " . implode("\n  ", array_keys($commands)) . "\n");
+exit($command === 'help' ? 0 : 64);
