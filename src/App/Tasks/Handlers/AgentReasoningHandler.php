@@ -41,6 +41,14 @@ final class AgentReasoningHandler implements TaskHandler
     private const NEXT_RUN_DELAY_SECONDS = 1800;
 
     /**
+     * An objective is automatically blocked once its own reasoning attempts have failed this
+     * many cycles in a row -- a global condition (suspension, depleted capital, no provider
+     * configured) never counts toward this, since every other objective would hit the exact
+     * same wall; only a failure specific to this objective's own call does.
+     */
+    private const MAX_CONSECUTIVE_REASONING_FAILURES = 3;
+
+    /**
      * The id of the owner_notification.immediate task the most recent handle() call actually
      * enqueued for each condition, or null if that call did not enqueue one (nothing due,
      * dedup-suppressed, or the other condition fired instead) -- reset at the start of every
@@ -53,6 +61,9 @@ final class AgentReasoningHandler implements TaskHandler
     private ?int $lastCapitalDepletedNotificationTaskId = null;
 
     private ?int $lastProviderUnavailableNotificationTaskId = null;
+
+    /** Same discipline as the two above, for the one objective (at most) a given handle() call auto-blocked. */
+    private ?int $lastObjectiveBlockedNotificationTaskId = null;
 
     public function __construct(
         private readonly ObjectiveRepository $objectives,
@@ -85,10 +96,16 @@ final class AgentReasoningHandler implements TaskHandler
         return $this->lastProviderUnavailableNotificationTaskId;
     }
 
+    public function lastObjectiveBlockedNotificationTaskId(): ?int
+    {
+        return $this->lastObjectiveBlockedNotificationTaskId;
+    }
+
     public function handle(array $payload): void
     {
         $this->lastCapitalDepletedNotificationTaskId = null;
         $this->lastProviderUnavailableNotificationTaskId = null;
+        $this->lastObjectiveBlockedNotificationTaskId = null;
 
         // Checked once per cycle, independent of whether any objective is even due and
         // independent of whether a provider can be resolved at all: this is the same sum
@@ -108,6 +125,7 @@ final class AgentReasoningHandler implements TaskHandler
                 // notice no longer describes the current state, so a future outage notifies
                 // fresh rather than staying permanently suppressed by a one-time flag.
                 $this->clearProviderUnavailableNotice();
+                $this->objectives->recordReasoningSuccess((int) $objective['id']);
             } catch (DomainException $error) {
                 // Suspended, or a budget ceiling reached: nothing else will succeed this cycle either.
                 if (str_contains($error->getMessage(), 'total authorized operating capital')) {
@@ -140,6 +158,12 @@ final class AgentReasoningHandler implements TaskHandler
                     level: 'warning',
                     detail: ['error' => $error->getMessage()],
                 );
+
+                $objectiveId = (int) $objective['id'];
+                $failureCount = $this->objectives->recordReasoningFailure($objectiveId, $error->getMessage());
+                if ($failureCount >= self::MAX_CONSECUTIVE_REASONING_FAILURES) {
+                    $this->blockAfterRepeatedFailures($objectiveId, $failureCount, $error->getMessage());
+                }
             } finally {
                 $this->objectives->markReasonedNow((int) $objective['id']);
             }
@@ -213,6 +237,35 @@ final class AgentReasoningHandler implements TaskHandler
             requiresOwnerAttention: true,
         );
         $this->lastProviderUnavailableNotificationTaskId = $taskId;
+    }
+
+    /**
+     * Automatically blocks an objective whose own reasoning attempts have now failed
+     * MAX_CONSECUTIVE_REASONING_FAILURES times in a row -- the same 'blocked' status a human or
+     * the model's own set_objective action can already set, so `all('active')` simply stops
+     * iterating it from the next cycle on: no further spend is reserved or attempted for it
+     * until the owner explicitly reactivates it (status back to 'active' via the admin
+     * dashboard or agent:objective:set). Every other objective's own due/active state is
+     * untouched, and so is every fulfillment task (replying to someone who already reached out,
+     * delivering what was already sold) -- this only ever affects discretionary reasoning about
+     * this one objective.
+     */
+    private function blockAfterRepeatedFailures(int $objectiveId, int $failureCount, string $lastReason): void
+    {
+        $this->objectives->block(
+            $objectiveId,
+            "Automatically blocked after {$failureCount} consecutive reasoning failures. Last reason: {$lastReason}",
+        );
+        $taskId = $this->activity->record(
+            category: 'agent',
+            summary: "Objective #{$objectiveId} was automatically blocked after {$failureCount} consecutive reasoning failures.",
+            subjectType: 'objective',
+            subjectId: (string) $objectiveId,
+            level: 'error',
+            detail: ['last_failure_reason' => $lastReason],
+            requiresOwnerAttention: true,
+        );
+        $this->lastObjectiveBlockedNotificationTaskId = $taskId;
     }
 
     private function clearProviderUnavailableNotice(): void

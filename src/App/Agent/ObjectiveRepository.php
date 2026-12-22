@@ -34,6 +34,36 @@ final class ObjectiveRepository
         $this->db->prepare('UPDATE objectives SET last_reasoned_at = NOW() WHERE id = ?')->execute([$id]);
     }
 
+    /** A reasoning cycle actually succeeded for this objective: its failure streak no longer describes the current state. */
+    public function recordReasoningSuccess(int $id): void
+    {
+        $this->db->prepare('UPDATE objectives SET consecutive_failure_count = 0 WHERE id = ?')->execute([$id]);
+    }
+
+    /**
+     * A reasoning cycle failed for this objective specifically (not a global condition like
+     * suspension or depleted capital, which every objective would hit identically). Increments
+     * the streak and records the real reason, and returns the new count so the caller can
+     * decide whether it has now crossed a threshold without a second round trip.
+     */
+    public function recordReasoningFailure(int $id, string $reason): int
+    {
+        $this->db->prepare(
+            'UPDATE objectives SET consecutive_failure_count = consecutive_failure_count + 1, last_failure_reason = ? WHERE id = ?',
+        )->execute([$reason, $id]);
+
+        $objective = $this->find($id);
+
+        return $objective !== null ? (int) $objective['consecutive_failure_count'] : 0;
+    }
+
+    /** Blocks an objective -- the same status a human or the model's own set_objective can set -- so `all('active')` stops iterating it and no further expenditure is made on it, until it is explicitly reactivated. */
+    public function block(int $id, string $reason): void
+    {
+        $this->db->prepare("UPDATE objectives SET status = 'blocked', last_failure_reason = ? WHERE id = ?")
+            ->execute([$reason, $id]);
+    }
+
     /** @return array<string, mixed>|null */
     public function find(int $id): ?array
     {
