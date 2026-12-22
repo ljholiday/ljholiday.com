@@ -250,7 +250,9 @@ ledger entries attributed to no LJHoliday product.
 - `LedgerRepository::totalsExcludingSource('shelfpress')` keeps Shelfpress's
   reconciled history out of the figure Phase 4's $100 operating-capital
   ceiling checks against.
-- `bin/console shelfpress:reconcile PAYMENT_INTENT_ID`.
+- `bin/console shelfpress:reconcile PAYMENT_INTENT_ID` — refuses the same
+  way the scheduled sweep does while `shelfpress_reconciliation_enabled`
+  is false.
 - `composer test:shelfpress` runs it against the loopback Stripe fixture;
   no connection to Shelfpress's own application or database is made.
 

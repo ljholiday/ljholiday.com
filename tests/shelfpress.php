@@ -148,6 +148,50 @@ try {
     $pdo->prepare("DELETE FROM tasks WHERE task_type = 'shelfpress.reconcile' AND status = 'pending' ORDER BY id DESC LIMIT 1")->execute();
     array_map('unlink', glob($fixtureDir . '/pi_*.json') ?: []);
 
+    // --- The manual shelfpress:reconcile command respects the same disabled setting as the
+    // scheduled sweep: a CLI invocation is never a bypass of it ---
+    $runReconcileCommand = static function (string $paymentIntentId) use ($port): array {
+        $env = $_ENV;
+        $env['STRIPE_MOCK_URL'] = "http://127.0.0.1:{$port}";
+        $process = proc_open(
+            [PHP_BINARY, dirname(__DIR__) . '/bin/console', 'shelfpress:reconcile', $paymentIntentId],
+            [1 => ['pipe', 'w'], 2 => ['pipe', 'w']],
+            $pipes,
+            dirname(__DIR__),
+            $env,
+        );
+        $stdout = stream_get_contents($pipes[1]);
+        $stderr = stream_get_contents($pipes[2]);
+        fclose($pipes[1]);
+        fclose($pipes[2]);
+        $exit = proc_close($process);
+
+        return [$exit, $stdout, $stderr];
+    };
+
+    $settings->set('shelfpress_reconciliation_enabled', 'false');
+    $commandIntent = $writeIntent([]);
+    [$exit, $stdout, $stderr] = $runReconcileCommand($commandIntent['id']);
+    $check($exit !== 0, 'the manual command refuses while reconciliation is disabled, exiting non-zero');
+    $check(str_contains($stderr, 'shelfpress_reconciliation_enabled'), 'the manual command explains why it refused');
+    $commandLedgerRowDisabled = $pdo->prepare('SELECT * FROM ledger_entries WHERE external_reference = ?');
+    $commandLedgerRowDisabled->execute(['shelfpress:' . $commandIntent['id']]);
+    $check($commandLedgerRowDisabled->fetch() === false, 'the manual command makes no Stripe request and records nothing while disabled');
+
+    $settings->set('shelfpress_reconciliation_enabled', 'true');
+    [$exit, $stdout, $stderr] = $runReconcileCommand($commandIntent['id']);
+    $check($exit === 0, 'the manual command succeeds once reconciliation is explicitly enabled');
+    $commandLedgerRowEnabled = $pdo->prepare('SELECT * FROM ledger_entries WHERE external_reference = ?');
+    $commandLedgerRowEnabled->execute(['shelfpress:' . $commandIntent['id']]);
+    $check($commandLedgerRowEnabled->fetch() !== false, 'the manual command actually reconciles the transaction once enabled');
+    $settings->set('shelfpress_reconciliation_enabled', 'false');
+    // Removes the ledger rows this check itself created, not just the fixture file -- otherwise
+    // recheckRefunds() below would later try to re-retrieve this same intent from Stripe by id
+    // (recentRevenueReferences() surfaces anything recorded within its lookback window) and find
+    // no fixture file left to answer it.
+    $pdo->prepare("DELETE FROM ledger_entries WHERE external_reference LIKE ?")->execute(['shelfpress:' . $commandIntent['id'] . '%']);
+    array_map('unlink', glob($fixtureDir . '/pi_*.json') ?: []);
+
     // --- A Shelfpress transaction is identified by its existing metadata alone ---
     $intent = $writeIntent([]);
     $matched = $reconciliation->reconcileOne($intent['id']);

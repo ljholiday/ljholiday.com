@@ -321,7 +321,9 @@ its transactions straight from Stripe.
   autonomous agent itself spends, not a pre-existing, independently-run
   storefront it does not control.
 - `bin/console shelfpress:reconcile PAYMENT_INTENT_ID` for a specific
-  transaction on demand.
+  transaction on demand — refuses the same way the scheduled sweep does
+  while `shelfpress_reconciliation_enabled` is false; a manual invocation
+  is never a bypass of that setting.
 
 Tested by `composer test:shelfpress` against a loopback Stripe fixture with
 payment intents written directly as files, standing in for transactions
@@ -518,9 +520,10 @@ blocks further development; each unblocks exactly the phase named.
   the agent to actually spend on inference.
 - **Phase 5:** confirmation of whether LJHoliday's and Shelfpress's Stripe
   accounts are actually the same one — `ReconcileShelfpressHandler`'s
-  scheduled sweep only finds anything if they are; a specific
-  `payment_intent` can always be reconciled on demand either way via
-  `shelfpress:reconcile`.
+  scheduled sweep only finds anything if they are — and the owner's
+  separate decision to turn `shelfpress_reconciliation_enabled` on, which
+  the scheduled sweep and a manual `shelfpress:reconcile` both respect
+  equally; disabled means disabled for either one.
 - **Phase 7 / production, when ready:** GreenGeeks (chi208) deployment
   access, the production `.env` values for the above, explicit
   authorization to push to `origin/main` and pull on production, and —

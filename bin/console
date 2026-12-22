@@ -297,6 +297,15 @@ $commands = [
 
             return 64;
         }
+        // The same disabled-by-default gate as the scheduled sweep (ReconcileShelfpressHandler)
+        // -- disabled means disabled, not "unless invoked manually". A manual bypass here would
+        // let a Stripe request happen that the owner has not yet opted into, exactly the thing
+        // the setting exists to prevent.
+        if (!$app->container()->get(OperationalSettings::class)->isShelfpressReconciliationEnabled()) {
+            fwrite(STDERR, "Shelfpress reconciliation is disabled (shelfpress_reconciliation_enabled=false). Enable it first: php bin/console settings:set shelfpress_reconciliation_enabled true\n");
+
+            return 1;
+        }
         $matched = $app->container()->get(ShelfpressReconciliationService::class)->reconcileOne($paymentIntentId);
         echo $matched ? "Reconciled {$paymentIntentId}.\n" : "{$paymentIntentId} is not a Shelfpress transaction.\n";
 
