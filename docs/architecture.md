@@ -144,67 +144,156 @@ The reasoning/execution split: `AiProvider` proposes one action for a task;
 `AgentService` validates authorization before anything executes, and the
 model's output is never code, SQL or a shell command — only an
 `action_type` from a fixed, closed list plus a small, type-checked payload.
+Provider-agnostic throughout: nothing in `AgentService` or
+`AgentActionExecutor` names Anthropic; `AnthropicProvider` is one
+implementation of the `AiProvider` interface, not a dependency of it.
 
-- `agent_proposals` table (migration 004) — every proposal, decided or not:
-  its task, context, provider, model, token counts and cost, so usage and
-  spend are fully accounted for whether or not a proposal was ever executed.
-- `AgentService::act()` — checks `OperationalSettings` suspension and
-  today's cumulative cost against `ai_daily_budget_cents` (an owner-set
-  runtime setting, defaulting to 0: no budget means no provider call is ever
-  attempted) before calling the provider at all. A malformed or
-  unrecognized-action reply is never trusted: it is recorded `failed` or
-  `rejected`, and nothing it named ever runs.
-- `AgentActionExecutor` — the closed action set: `reply` (composes through
-  Phase 3's `OutboundMessageService`, reusing its own suppression/
-  authorization checks and its conversation) and `note` (an activity-log
-  entry only, for when no action is warranted). Any other `action_type` is
-  rejected before execution.
-- `AnthropicProvider` — the one real `AiProvider` implemented today, calling
-  the Anthropic Messages API and requiring its reply to be exactly the
-  proposal contract as JSON. `AI_API_BASE` is overridable so tests run
-  against a loopback fixture instead of the real API.
+- `objectives`, `opportunities` tables (migration 005) — a persistent
+  business objective, the opportunities proposed and evaluated under it, and
+  (once approved) the product created from one.
+- `agent_proposals` table (migration 004, hardened in 006) — every proposal,
+  decided or not: its task, context, provider, model, token counts and a
+  `DECIMAL(12,4)` cost, so a sub-cent charge never silently rounds to zero.
+- `AgentProposalRepository::reserve()` — atomic budget enforcement. Takes a
+  MariaDB named lock, sums already-committed cost (settled proposals, plus
+  any reservation still within its five-minute window) against both
+  ceilings, and only if the worst-case cost of this call still fits does it
+  insert a placeholder row and release the lock, all before the provider is
+  ever called. Two concurrent calls can never together overspend either
+  ceiling. A rejected or failed-but-billed proposal still counts its real
+  cost — rejecting the proposed action is not a refund of the inference call
+  that produced it.
+- `AgentService::act()` — refuses to call the provider at all if the owner
+  has suspended discretionary activity, if today's `ai_daily_budget_cents`
+  would be exceeded, or if the total `total_operating_capital_cents` ($100
+  by default, across AI cost and every ledger expense together) would be
+  exceeded. `$context` is supplied by the calling code, never the model, and
+  is the sole source the executor trusts for a reply's or outreach's
+  recipient — the model drafts content, never picks who it goes to.
+- `AgentActionExecutor` — the closed action set, one bounded tool per
+  capability: `note`, `reply` (fulfillment — composes through Phase 3's
+  `OutboundMessageService` into the conversation `$context` authorized, not
+  one the model names), `outreach` (discretionary customer acquisition — a
+  new conversation with the contact `$context` authorized), `set_objective`,
+  `propose_opportunity`, `evaluate_opportunity`, `create_product` (only from
+  an *approved* opportunity), `update_product_price`, `publish_product`,
+  `retire_product`. Any other `action_type`, or a payload that fails
+  validation, is rejected before execution.
+- `AnthropicProvider` — the one real `AiProvider` implemented today. Fails
+  closed: both `ai_input_price_cents_per_1k` and `ai_output_price_cents_per_1k`
+  must be positive before it will estimate a cost or make a call at all, so
+  unset pricing can never look like free inference. `AI_API_BASE` is
+  overridable so tests run against a loopback fixture instead of the real API.
+- `AgentReasoningHandler` (`agent.reason`) — the actual autonomy: a
+  self-perpetuating Phase 1 task, same pattern as `orders.reconcile`, that
+  takes one bounded step on every active objective due (a 30-minute
+  per-objective cooldown) through the same `AgentService::act()` path manual
+  use goes through. Its context includes `financial_performance` (ledger
+  totals, overall and by product) for financial evaluation and strategy
+  adjustment. Manual CLI invocation alone was judged insufficient for
+  autonomous operation; this is what makes it actually run unattended.
+- Messages carry a `category` (migration 007): a reply to an existing
+  conversation is `fulfillment`; agent-initiated outreach is `discretionary`,
+  so suspension actually holds it. `SendOutboundMailHandler` revalidates
+  suppression unconditionally and suspension for discretionary mail
+  immediately before sending, not only at compose time.
 - `bin/console agent:act TASK_TYPE PROMPT ['{"json":"context"}']`,
-  `agent:proposals`. `preflight` additionally checks that a non-zero AI
-  budget has `AI_API_KEY`/`AI_MODEL` actually configured.
+  `agent:proposals`, `agent:objective:set|list`, `agent:report` (a
+  deterministic aggregation — owner reporting never itself costs an
+  inference call). `preflight` additionally checks that a non-zero AI budget
+  has `AI_API_KEY`/`AI_MODEL`/positive pricing actually configured.
 
 Tested by `composer test:agent` against a loopback fixture standing in for
 the Anthropic Messages API — no network access and no real AI credential.
-Covers the suspension and spending-ceiling checks both blocking a call
-before it happens, a `note` action, a `reply` action that reuses Phase 3's
-real outbound pipeline, a malformed provider reply, an unrecognized action
-type, and a reply naming a conversation that does not exist. Blocked only on
-a real hosted AI credential, confirmation of which provider to use in
-production, and the owner setting a non-zero `ai_daily_budget_cents`.
+Covers every action type, atomic reservation under real concurrency (two
+`agent:act` processes against a one-reservation budget), fractional-cent
+cost, fail-closed pricing, a reply/outreach bound to its authorized
+recipient regardless of what the model proposes, the discretionary/
+fulfillment split with suspension and suppression revalidated at send time,
+and scheduled reasoning (including its cooldown) running with no CLI
+invocation. Blocked only on a real hosted AI credential, confirmation of
+which provider to use in production, and the owner setting a non-zero
+`ai_daily_budget_cents`.
 
-## Phase 5 — Shelfpress commercial operation
+**Known gap:** "commercial research" has no external web-search tool behind
+it — no search provider was specified or authorized, so the reasoning step's
+only research is the business's own data (`financial_performance`, recent
+proposals, the objective/opportunity it is working from). Wiring a real
+external research capability needs the owner to choose and authorize a
+provider, the same way Phase 4 itself needed an AI credential.
 
-Uses the ledger, product registry and (once Shelfpress itself is wired to it)
-Phase 2's order/fulfillment model to attribute verified Shelfpress sales,
-acquisition sources and costs, and Phase 4's agent to act on that
-evidence (outreach, inquiry response, strategy adjustment) inside the
-operating-authority limits below. The `shelfpress` product is already
-registered (`redirect` → `https://shelfpress.ljholiday.com/`) so ledger
-attribution has somewhere to point today.
+## Phase 5 — Shelfpress reconciliation (implemented)
 
-## Phase 6 — Autonomous business expansion
+Evaluated whether LJHoliday can independently reconcile Shelfpress
+transactions through Stripe using identifiers Shelfpress already generates:
+yes, with zero coupling and no Shelfpress code change. Shelfpress's own
+`Store::checkout()` already tags every Checkout Session and PaymentIntent it
+creates with `metadata.store_product = 'shelfpress_offline_v1'`
+(`shelfpress.ljholiday.local/src/Store.php`) — enough on its own to identify
+its transactions straight from Stripe.
 
-Opportunity evaluation, demand validation and cost/return estimation feed new
-`ProductRepository` entries through the same draft → published → retired
-lifecycle. A product needing new executable code follows a separate, tested
-release process; one that can be served as a `page`/`redirect` (or a future
-registered type) can be created and published by the agent within its
-authorized limits using only Phase 1 infrastructure.
+- `ShelfpressReconciliationService` — `reconcileOne($paymentIntentId)` for a
+  specific transaction, or `reconcileRecent($since)` searching Stripe
+  directly for Shelfpress's metadata. Records gross revenue, the Stripe fee,
+  and any refund/dispute as separate `ledger_entries` rows
+  (`source = 'shelfpress'`, `external_reference = 'shelfpress:{id}'`,
+  idempotent), attributed to no LJHoliday product — no competing order or
+  fulfillment record is ever created. Shelfpress remains solely responsible
+  for delivering what it sold.
+- `ReconcileShelfpressHandler` (`shelfpress.reconcile`, migration 008) — a
+  self-perpetuating Phase 1 task, same pattern as `orders.reconcile`,
+  sweeping Stripe on a schedule past a watermark
+  (`shelfpress_reconciled_until`). If LJHoliday and Shelfpress ever turn out
+  to be on different Stripe accounts, the search simply returns nothing — a
+  safe no-op either way, so running it unconditionally carries no risk.
+- `LedgerRepository::totalsExcludingSource('shelfpress')` — Shelfpress's
+  reconciled history is excluded from the figure Phase 4's $100
+  operating-capital ceiling checks against; that cap bounds what the
+  autonomous agent itself spends, not a pre-existing, independently-run
+  storefront it does not control.
+- `bin/console shelfpress:reconcile PAYMENT_INTENT_ID` for a specific
+  transaction on demand.
+
+Tested by `composer test:shelfpress` against a loopback Stripe fixture with
+payment intents written directly as files, standing in for transactions
+Shelfpress already created in Stripe — LJHoliday only ever reads them, and
+no connection to the real Shelfpress application or database is made.
+
+## Phase 6 — Autonomous expansion (implemented)
+
+The full product lifecycle — discovering, evaluating, creating, pricing,
+publishing, selling, fulfilling, measuring and retiring — is exercised
+end to end in `composer test:e2e`, in one continuous narrative rather than
+each mechanism proven only in isolation: an objective is received, the agent
+identifies and evaluates an opportunity, creates a `digital` product from the
+approved one, prices and publishes it, acquires a simulated customer through
+`outreach`, a simulated buyer completes Checkout and is fulfilled through the
+real Phase 2 path (not the agent's own — a customer buying is not something
+the agent does on anyone's behalf), financial results land in the ledger,
+and — using those real results — the agent retires the product and closes
+the objective. Suspension, the daily AI budget ceiling, the
+opportunity-approval authorization boundary (a product cannot be created
+from an opportunity nobody evaluated), and failure recovery (a replayed
+fulfillment, as a retried webhook would cause, never double-records revenue)
+are all verified mid-cycle in this same run, not only in each phase's own
+isolated test.
+
+Live commercial evidence (Phase 2 transactions, Phase 5's reconciled
+Shelfpress history) will inform actual business decisions once real traffic
+exists; it was never a prerequisite for building any of the above.
 
 ## Operating authority
 
 `operational_settings.suspended` is the global switch: `bin/console suspend`
-stops new discretionary task claims while fulfillment tasks (existing
-obligations) keep running; `resume` lifts it. The $100 initial-capital limit,
-spend authorization and the rest of the operating boundaries become
-enforceable application logic once Phase 2's ledger carries real transactions
-and Phase 4's agent proposes spending — the mechanism (settings + ledger +
-task categories) is already in place; the policy values are not yet wired to
-anything that spends money, because nothing spends money yet.
+stops new discretionary task claims (including `agent.reason` and
+agent-initiated `outreach` mail) while fulfillment tasks — existing
+obligations, including a reply to someone who already reached out — keep
+running; `resume` lifts it. `ai_daily_budget_cents` paces the agent's AI
+spend per day; `total_operating_capital_cents` ($100 by default) is the
+lifetime ceiling across AI cost and every LJHoliday-originated ledger
+expense together (Shelfpress's own reconciled history is excluded — see
+Phase 5). Both are enforced atomically, before the agent ever calls a
+provider, by `AgentProposalRepository::reserve()`.
 
 ## Provisioning checklist — owner-only
 
@@ -220,7 +309,14 @@ Nothing below blocks further development; each unblocks exactly the phase named.
   against it already; confirm if a different provider is actually wanted),
   and the owner setting a non-zero `ai_daily_budget_cents`
   (`bin/console settings:set ai_daily_budget_cents <cents>`) once ready for
-  the agent to actually spend on inference.
+  the agent to actually spend on inference. A real external research/search
+  provider, if commercial research should ever go beyond the business's own
+  data (see Phase 4's known gap above).
+- **Phase 5:** confirmation of whether LJHoliday's and Shelfpress's Stripe
+  accounts are actually the same one — `ReconcileShelfpressHandler`'s
+  scheduled sweep only finds anything if they are; a specific
+  `payment_intent` can always be reconciled on demand either way via
+  `shelfpress:reconcile`.
 - **Production, when ready:** GreenGeeks (chi208) deployment access, the
   production `.env` values for the above, and explicit authorization to push
   to `origin/main` and pull on production — none of this repository's local

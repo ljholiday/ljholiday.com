@@ -18,6 +18,8 @@ composer test:business
 composer test:commerce
 composer test:communications
 composer test:agent
+composer test:shelfpress
+composer test:e2e
 ```
 
 The web document root must be `public/`. Application routes live in `routes/web.php`.
@@ -113,25 +115,66 @@ resolved per message, not per connection.
 
 The model never executes anything directly. It proposes one action from a
 fixed, closed list; `AgentService` validates authorization before any of it
-runs.
+runs, and binds a reply's or outreach's recipient from the caller's own
+`$context` — the model drafts content, never picks who it goes to.
 
 - `AgentService::act(taskType, prompt, context)` refuses to call the
-  provider at all if the owner has suspended discretionary activity, or if
-  today's AI spending has already reached `ai_daily_budget_cents` (an
-  `OperationalSettings` value defaulting to 0 — no budget means no calls).
-- The only actions a proposal can execute are `reply` (composes through
-  Phase 3's `OutboundMessageService`) and `note` (an activity-log entry
-  only). Anything else, or a reply payload that fails validation, is
-  recorded `rejected`, never run.
+  provider at all if the owner has suspended discretionary activity, if
+  today's AI spending would exceed `ai_daily_budget_cents`, or if
+  `total_operating_capital_cents` (a $100 lifetime ceiling by default) would
+  be exceeded. Both ceilings are enforced atomically — a named-lock
+  reservation taken before the provider is ever called — so concurrent
+  requests can never together overspend either one.
+- The closed action set: `note`, `reply` and `outreach` (fulfillment and
+  discretionary correspondence respectively, through Phase 3's
+  `OutboundMessageService`), `set_objective`, `propose_opportunity`,
+  `evaluate_opportunity`, `create_product` (only from an approved
+  opportunity), `update_product_price`, `publish_product`, `retire_product`.
+  Anything else, or a payload that fails validation, is recorded `rejected`,
+  never run.
 - `AnthropicProvider` calls the Anthropic Messages API and requires its
   reply to be exactly the proposal contract as JSON; a malformed or
-  non-JSON reply is recorded `failed`, never trusted.
+  non-JSON reply is recorded `failed`, never trusted. It fails closed on
+  unset or non-positive pricing rather than ever treating inference as free.
+- `AgentReasoningHandler` (`agent.reason`) is a self-perpetuating task, the
+  same pattern as `orders.reconcile`, that takes one bounded step on every
+  active objective due — this, not manual CLI use, is what makes the agent
+  actually run unattended.
 - `bin/console agent:act TASK_TYPE PROMPT ['{"json":"context"}']`,
-  `bin/console agent:proposals`.
-- `composer test:agent` runs the full authorization and action pipeline
-  against a loopback fixture standing in for the Anthropic API
+  `agent:proposals`, `agent:objective:set|list`, `agent:report`.
+- `composer test:agent` runs the full authorization and action pipeline,
+  including real concurrent requests against a shared budget, against a
+  loopback fixture standing in for the Anthropic API
   (`tests/fixtures/anthropic-server.php`); no network access or real AI
   credential is used.
+
+## Shelfpress reconciliation (Phase 5)
+
+LJHoliday reconciles Shelfpress's Stripe transactions independently, with no
+Shelfpress code change: Shelfpress already tags every Checkout Session and
+PaymentIntent with `metadata.store_product = 'shelfpress_offline_v1'`, which
+is enough on its own to identify and record its revenue, fees and refunds as
+ledger entries attributed to no LJHoliday product.
+
+- `ShelfpressReconciliationService::reconcileOne|reconcileRecent`,
+  `ReconcileShelfpressHandler` (`shelfpress.reconcile`) sweeping Stripe on a
+  schedule past a stored watermark.
+- `LedgerRepository::totalsExcludingSource('shelfpress')` keeps Shelfpress's
+  reconciled history out of the figure Phase 4's $100 operating-capital
+  ceiling checks against.
+- `bin/console shelfpress:reconcile PAYMENT_INTENT_ID`.
+- `composer test:shelfpress` runs it against the loopback Stripe fixture;
+  no connection to Shelfpress's own application or database is made.
+
+## End-to-end acceptance (Phase 6)
+
+`composer test:e2e` drives the complete autonomous operating cycle in one
+continuous run — objective, opportunity, product creation, pricing,
+publishing, a simulated customer and purchase, fulfillment, financial
+results, and retiring the product — verifying suspension, both spending
+ceilings, the opportunity-approval authorization boundary and failure
+recovery (a replayed fulfillment) all hold mid-cycle, not only in each
+phase's own isolated test.
 
 ## Adding a page
 
