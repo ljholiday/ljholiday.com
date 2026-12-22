@@ -12,6 +12,7 @@ use LjHoliday\App\Agent\OpportunityRepository;
 use LjHoliday\App\Agent\ProspectRepository;
 use LjHoliday\App\Agent\ResearchEvidenceRepository;
 use LjHoliday\App\Business\ActivityLog;
+use LjHoliday\App\Business\AdministrativeExpenseRepository;
 use LjHoliday\App\Business\LedgerRepository;
 use LjHoliday\App\Business\OperationalSettings;
 use LjHoliday\App\Business\ProductRepository;
@@ -51,6 +52,7 @@ final class AgentReasoningHandler implements TaskHandler
         private readonly ProspectRepository $prospects,
         private readonly ResearchEvidenceRepository $evidence,
         private readonly OperationalSettings $settings,
+        private readonly AdministrativeExpenseRepository $administrativeExpenses,
     ) {
     }
 
@@ -61,6 +63,13 @@ final class AgentReasoningHandler implements TaskHandler
 
     public function handle(array $payload): void
     {
+        // Checked once per cycle, independent of whether any objective is even due and
+        // independent of whether a provider can be resolved at all: this is the same sum
+        // reserve() checks against the total-capital ceiling, but without estimating any call's
+        // cost first, so it can detect depletion in exactly the cycle a provider is also
+        // unavailable, rather than only when reserve() happens to be reached.
+        $this->checkCapitalIndependently();
+
         foreach ($this->objectives->all('active') as $objective) {
             if (!$this->isDue($objective)) {
                 continue;
@@ -82,11 +91,12 @@ final class AgentReasoningHandler implements TaskHandler
             } catch (Throwable $error) {
                 // UnavailableAiProvider::estimateMaxCostCents() throws this RuntimeException
                 // when no provider is configured for the tier -- before AgentService::act()
-                // ever reaches reserve()'s budget check. Left to the generic branch below, this
-                // both buried a problem at least as serious as depleted capital (the agent
-                // cannot act at all, on any objective, until it is fixed) and meant a
-                // simultaneously-exhausted ceiling could never be detected either, since
-                // reserve() is never reached while the provider itself cannot be resolved.
+                // ever reaches reserve()'s budget check. This is a problem at least as serious
+                // as depleted capital (the agent cannot act at all, on any objective, until it
+                // is fixed), so it is detected and notified in its own right rather than left
+                // to the generic branch below. checkCapitalIndependently() above already covers
+                // capital depletion regardless of whether the provider resolves, so the two
+                // conditions are identified independently even when both are true at once.
                 // Deduplicated and breaks for the same reason the capital check does: every
                 // other due objective this cycle would hit the exact same wall.
                 if ($error instanceof RuntimeException && str_contains($error->getMessage(), 'No reasoning provider is configured')) {
@@ -132,6 +142,26 @@ final class AgentReasoningHandler implements TaskHandler
             level: 'error',
             requiresOwnerAttention: true,
         );
+    }
+
+    /**
+     * Whether there is already no headroom at all against the total-capital ceiling, checked
+     * directly against the ledger/administrative/proposal totals -- the same sum reserve()
+     * compares, but for a hypothetical zero-cost call, so it needs no provider and no cost
+     * estimate. This only detects depletion that already exists before any call this cycle; a
+     * specific call's own estimated cost tipping the ceiling over is still caught, exactly as
+     * before, by reserve() itself via the DomainException branch below.
+     */
+    private function checkCapitalIndependently(): void
+    {
+        $totalCapitalCents = (float) $this->settings->get('total_operating_capital_cents', '0');
+        $committedTotal = $this->proposals->committedTotalCents()
+            + (float) $this->ledger->totalsExcludingSource('shelfpress')['expense_cents']
+            + $this->administrativeExpenses->totalCents();
+
+        if ($committedTotal >= $totalCapitalCents) {
+            $this->notifyCapitalDepletedOnce();
+        }
     }
 
     /**

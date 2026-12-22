@@ -179,6 +179,22 @@ final class AgentProposalRepository
         return (float) $this->db->query("SELECT COALESCE(SUM(cost_cents), 0) FROM agent_proposals WHERE status != 'proposed'")->fetchColumn();
     }
 
+    /**
+     * The exact committed-total sum reserve() checks against the total-capital ceiling, exposed
+     * standalone so depletion can be detected without ever resolving a provider or estimating a
+     * call's cost: reserve() cannot run until both have already happened, since estimating a
+     * call's cost is itself provider-specific, so a check that depends on reaching reserve() can
+     * never fire while the provider itself is unresolvable -- exactly the gap that let the two
+     * conditions mask each other.
+     */
+    public function committedTotalCents(): float
+    {
+        return (float) $this->db->query(
+            "SELECT COALESCE(SUM(cost_cents), 0) FROM agent_proposals
+             WHERE status != 'proposed' OR created_at >= NOW() - INTERVAL " . self::RESERVATION_WINDOW_MINUTES . ' MINUTE',
+        )->fetchColumn();
+    }
+
     /** @return array<string, mixed>|null */
     public function find(int $id): ?array
     {
