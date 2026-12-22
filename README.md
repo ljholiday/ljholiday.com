@@ -298,7 +298,12 @@ installation. Full procedure in `docs/deployment.md`.
   `refuseInProduction()`), isolating its own test-tagged records,
   preserving everything else, and restoring any `operational_settings`
   value it changed — the same discipline every other test in this project
-  already uses.
+  already uses. The suites that temporarily flip a global setting or run
+  the task queue (`business`, `agent`, `communications`, `e2e`,
+  `shelfpress`) also serialize against each other via a shared
+  `GET_LOCK` (`acquireSharedTestLock()`), so a second test process started
+  while one is already running can never see its temporarily-enabled
+  settings or have its own pending tasks claimed alongside them.
 - `PageContentFetcher` (research page retrieval) rejects any address that
   resolves to a loopback, private, link-local or otherwise reserved range
   (SSRF protection: a search result's url is attacker-influenceable, never

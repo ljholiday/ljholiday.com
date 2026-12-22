@@ -77,6 +77,7 @@ $app = require dirname(__DIR__) . '/bootstrap/app.php';
 require __DIR__ . '/support.php';
 refuseInProduction($app);
 $pdo = $app->container()->get(PDO::class);
+acquireSharedTestLock($pdo);
 
 // The same handler set bin/console's queue:work registers, so the real recurring tasks
 // (orders.reconcile, email.ingest) run normally instead of failing with "no handler".

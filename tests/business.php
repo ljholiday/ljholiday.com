@@ -26,6 +26,7 @@ $app = require dirname(__DIR__) . '/bootstrap/app.php';
 require __DIR__ . '/support.php';
 refuseInProduction($app);
 $pdo = $app->container()->get(PDO::class);
+acquireSharedTestLock($pdo);
 
 $failures = [];
 $check = static function (bool $condition, string $message) use (&$failures): void {

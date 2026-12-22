@@ -413,7 +413,20 @@ installation. Full deployment procedure in `docs/deployment.md`.
   reasoning clock every objective already shares by design, not
   another objective's data. Order lookups (`tests/e2e.php`,
   `tests/commerce.php`) are scoped by `product_id`, never "the most
-  recently created order system-wide."
+  recently created order system-wide." `operational_settings` and the
+  `tasks` table are shared, global state on the one real `ljholiday`
+  database, with no per-test copy of either, so the five suites that
+  temporarily flip a global setting or run the task `Dispatcher`
+  (`business`, `agent`, `communications`, `e2e`, `shelfpress`) each call
+  `acquireSharedTestLock()` (`tests/support.php`) immediately after
+  connecting, holding a single named `GET_LOCK` for the rest of the
+  process. Without it, a second test process started while the first is
+  still running could see the first's temporarily-enabled setting and act
+  on it for real, or have its own pending tasks claimed by the first's
+  `Dispatcher::run()` under those widened settings; the lock serializes
+  every such process against every other one instead, so their
+  settings-mutating windows never overlap. A read-only suite that touches
+  neither (`commerce`, the framework `run.php`) never acquires it.
 - **Research expenditure inside the operating budget; the remaining
   inference-reservation uncertainty closed.** `CommercialResearchService::research()`
   itself (not its callers) now reserves `research.cost_cents_per_query`
