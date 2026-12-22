@@ -88,6 +88,38 @@ final class OrderRepository
         return $statement->fetchAll();
     }
 
+    /** @return list<array<string, mixed>> */
+    public function recentPaid(int $limit = 25): array
+    {
+        $statement = $this->db->prepare(
+            'SELECT o.id, o.access_key, o.email, o.amount_total_cents, o.currency, o.paid_at, o.downloads, p.slug AS product_slug
+             FROM orders o
+             JOIN products p ON p.id = o.product_id
+             WHERE o.paid_at IS NOT NULL
+             ORDER BY o.paid_at DESC LIMIT ?',
+        );
+        $statement->bindValue(1, $limit, PDO::PARAM_INT);
+        $statement->execute();
+
+        return $statement->fetchAll();
+    }
+
+    /** @return list<array<string, mixed>> */
+    public function recentReversals(int $limit = 25): array
+    {
+        $statement = $this->db->prepare(
+            'SELECT r.payment_intent, r.reason, r.amount_cents, r.created_at, o.email, p.slug AS product_slug
+             FROM order_reversals r
+             JOIN orders o ON o.id = r.order_id
+             JOIN products p ON p.id = o.product_id
+             ORDER BY r.created_at DESC LIMIT ?',
+        );
+        $statement->bindValue(1, $limit, PDO::PARAM_INT);
+        $statement->execute();
+
+        return $statement->fetchAll();
+    }
+
     /** @param list<mixed> $parameters */
     private function findOneWhere(string $where, array $parameters): ?array
     {

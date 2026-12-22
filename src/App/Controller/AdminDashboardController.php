@@ -9,11 +9,15 @@ use LjHoliday\App\Agent\AgentProposalRepository;
 use LjHoliday\App\Agent\ObjectiveRepository;
 use LjHoliday\App\Agent\OpportunityRepository;
 use LjHoliday\App\Agent\ResearchEvidenceRepository;
+use LjHoliday\App\Agent\ProspectRepository;
 use LjHoliday\App\Business\ActivityLog;
 use LjHoliday\App\Business\AdministrativeExpenseRepository;
 use LjHoliday\App\Business\LedgerRepository;
 use LjHoliday\App\Business\OperationalSettings;
+use LjHoliday\App\Business\ProductRepository;
+use LjHoliday\App\Commerce\OrderRepository;
 use LjHoliday\App\Commerce\StripeGateway;
+use LjHoliday\App\Communications\MessageRepository;
 use LjHoliday\Framework\Http\Request;
 use LjHoliday\Framework\Http\Response;
 use LjHoliday\Framework\View\View;
@@ -33,6 +37,10 @@ final class AdminDashboardController
         private readonly OpportunityRepository $opportunities,
         private readonly ResearchEvidenceRepository $researchEvidence,
         private readonly ActivityLog $activityLog,
+        private readonly ProductRepository $products,
+        private readonly ProspectRepository $prospects,
+        private readonly MessageRepository $messages,
+        private readonly OrderRepository $orders,
     ) {
     }
 
@@ -43,7 +51,19 @@ final class AdminDashboardController
             'csrfToken' => $this->session->csrfToken(),
             'financials' => $this->financials(),
             'activity' => $this->activity(),
+            'commerce' => $this->commerce(),
         ]));
+    }
+
+    private function commerce(): array
+    {
+        return [
+            'products' => $this->products->all(),
+            'prospects' => $this->prospects->all(),
+            'messages' => $this->messages->recent(15),
+            'orders' => $this->orders->recentPaid(15),
+            'reversals' => $this->orders->recentReversals(15),
+        ];
     }
 
     private function activity(): array

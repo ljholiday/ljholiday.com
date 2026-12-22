@@ -96,4 +96,14 @@ final class MessageRepository
 
         return $message === false ? null : $message;
     }
+
+    /** @return list<array<string, mixed>> */
+    public function recent(int $limit = 25): array
+    {
+        $statement = $this->db->prepare('SELECT * FROM messages ORDER BY occurred_at DESC, id DESC LIMIT ?');
+        $statement->bindValue(1, $limit, PDO::PARAM_INT);
+        $statement->execute();
+
+        return $statement->fetchAll();
+    }
 }
