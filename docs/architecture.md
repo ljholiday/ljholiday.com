@@ -536,13 +536,12 @@ research-budget reservation, the `research_enabled`/`publication_enabled`
 gates, and `StripeGateway`'s live/test-mode enforcement) and by
 `composer test:e2e`, both against the real `ljholiday` database.
 
-## Phase 8 — Admin dashboard authentication (implemented)
+## Phase 8 — Admin dashboard (implemented)
 
 A private, single-owner login at `/admin/login`, gating every `/admin*`
-route. No admin dashboard content exists yet beyond a placeholder landing
-page proving the protected route works end to end — the financial,
-activity, commerce, infrastructure and controls views, and the owner
-email-notification system, are separate, later work.
+route, and a dashboard at `/admin` with five sections: Financials,
+Activity, Commerce, Infrastructure, and Controls. The owner
+email-notification system is separate, later work.
 
 - **Isolation.** `AdminAuthMiddleware` is the application's one piece of
   global middleware (`Application::middleware()`, previously unused). It
@@ -574,16 +573,45 @@ email-notification system, are separate, later work.
 - **No accounts system.** One owner, one password, no roles, no additional
   authentication factor, no external dependency — by explicit instruction,
   not an oversight.
+- **Financials.** Revenue, expenses, net profit, and remaining operating
+  capital (mirroring `agent:report`'s own formula), administrative/
+  diagnostic expense totals, per-product totals, recent ledger entries,
+  and Stripe's own reported balance where checkout is enabled.
+- **Activity.** Objectives, opportunities, recent agent decisions/actions
+  (`agent_proposals`), recent research evidence, and the general
+  `activity_log`.
+- **Commerce.** Products, prospects, paid orders, refunds, and recent
+  correspondence.
+- **Infrastructure.** System load, memory and disk (Linux `/proc/meminfo`
+  and `disk_free_space()`), queue health (counts by status plus recent
+  failed tasks), and provider configuration/reachability — reported from
+  configuration presence and the Stripe balance call already made for
+  Financials, never a fresh live call made just to render this page.
+- **Controls.** Suspend/resume, the AI daily budget and total operating
+  capital, and objective create/update, all through a new
+  `AdminControlsController`. Every control action is recorded in the same
+  `ActivityLog` `bin/console suspend`/`resume` already write to, marked as
+  coming from the dashboard, so the audit trail never has to guess which
+  interface made a change.
 
-Tested by `composer test:admin-auth`, the one suite that drives a real
-local HTTP server running the actual application rather than calling
-`$app->handle()` in-process — PHP's native session and cookie handling
-only behaves faithfully across genuine HTTP requests. Covers unauthenticated
-redirect, CSRF rejection (missing and wrong token), a wrong password, rate
-limiting (the configured number of tries are each checked normally; the
-next attempt after that many failures is locked out, including a correct
-password), successful login and dashboard access, CSRF-token rotation on
-login, explicit logout, and idle-session expiration.
+Tested by `composer test:admin-auth` and `composer test:admin-dashboard`,
+sharing `startAdminTestServer()`/`adminTestRequest()`/
+`adminTestExtractCsrf()` (`tests/support.php`) — the only suites that
+drive a real local HTTP server running the actual application rather than
+calling `$app->handle()` in-process, since PHP's native session and
+cookie handling only behaves faithfully across genuine HTTP requests.
+`test:admin-auth` covers unauthenticated redirect, CSRF rejection (missing
+and wrong token), a wrong password, rate limiting (the configured number
+of tries are each checked normally; the next attempt after that many
+failures is locked out, including a correct password), successful login
+and dashboard access, CSRF-token rotation on login, explicit logout, and
+idle-session expiration. `test:admin-dashboard` covers every section
+actually rendering real data (a marked objective created for the test),
+and every control action actually changing the real database — suspend/
+resume, a real numeric budget saved and a non-numeric one ignored,
+objective creation and update, and an invalid status value refused
+without corrupting the row — restoring whatever the installation's own
+suspended/budget state was beforehand.
 
 ## Operating authority
 

@@ -21,6 +21,7 @@ composer test:agent
 composer test:model-router
 composer test:administrative-expenses
 composer test:admin-auth
+composer test:admin-dashboard
 composer test:shelfpress
 composer test:e2e
 ```
@@ -226,7 +227,7 @@ own `$context` — the model drafts content, never picks who it goes to.
   `AgentService`, and both CLI commands end to end against a real loopback
   fixture.
 
-## Admin dashboard authentication
+## Admin dashboard
 
 - A single-owner password login at `/admin/login`, gating every `/admin*`
   route (`AdminAuthMiddleware`, global middleware, acts only on that path
@@ -248,12 +249,29 @@ own `$context` — the model drafts content, never picks who it goes to.
   (default 15) — a lockout that blocks the *correct* password too, not just
   wrong guesses. The table prunes its own rows older than 24 hours on every
   write; no separate scheduled task is needed for it.
-- `composer test:admin-auth` drives a real local HTTP server running the
-  actual application (the only suite that does, since PHP's native session
-  and cookie handling only behaves faithfully across genuine HTTP requests,
-  unlike every other suite's in-process `$app->handle()` calls) through
-  login, CSRF rejection, rate-limit lockout, successful login, CSRF-token
-  rotation, logout, and idle-session expiration.
+- The dashboard itself (`/admin`, `AdminDashboardController`) has five
+  sections: **Financials** (revenue, expenses, net profit, remaining
+  operating capital, administrative expense totals, per-product totals,
+  recent ledger entries, Stripe's own balance where checkout is enabled),
+  **Activity** (objectives, opportunities, recent decisions/actions,
+  recent research evidence, the general activity log), **Commerce**
+  (products, prospects, paid orders, refunds, recent correspondence),
+  **Infrastructure** (system load, memory, disk, queue health, provider
+  configuration/reachability), and **Controls** (suspend/resume, AI daily
+  budget, total operating capital, objective create/update —
+  `AdminControlsController`, the one place the dashboard changes anything
+  rather than only showing it, with every action recorded in the same
+  `ActivityLog` `bin/console suspend`/`resume` already write to).
+- `composer test:admin-auth` and `composer test:admin-dashboard` drive a
+  real local HTTP server running the actual application (the only suites
+  that do, since PHP's native session and cookie handling only behaves
+  faithfully across genuine HTTP requests, unlike every other suite's
+  in-process `$app->handle()` calls), sharing `startAdminTestServer()` /
+  `adminTestRequest()` / `adminTestExtractCsrf()` in `tests/support.php`.
+  The first covers login, CSRF rejection, rate-limit lockout, successful
+  login, CSRF-token rotation, logout, and idle-session expiration; the
+  second covers every section rendering real data and every control
+  action actually changing the real database.
 
 ## Commercial research and customer acquisition
 
