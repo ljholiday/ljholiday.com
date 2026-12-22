@@ -5,6 +5,8 @@ declare(strict_types=1);
 
 use LjHoliday\App\Agent\AgentProposalRepository;
 use LjHoliday\App\Agent\AgentService;
+use LjHoliday\App\Agent\ObjectiveRepository;
+use LjHoliday\App\Agent\OpportunityRepository;
 use LjHoliday\App\Business\ActivityLog;
 use LjHoliday\App\Business\LedgerRepository;
 use LjHoliday\App\Business\OperationalSettings;
@@ -14,6 +16,7 @@ use LjHoliday\App\Communications\OutboundMessageService;
 use LjHoliday\App\Communications\SuppressionRepository;
 use LjHoliday\App\Database\Migrator;
 use LjHoliday\App\Tasks\Dispatcher;
+use LjHoliday\App\Tasks\Handlers\AgentReasoningHandler;
 use LjHoliday\App\Tasks\Handlers\IngestMailHandler;
 use LjHoliday\App\Tasks\Handlers\PruneActivityLogHandler;
 use LjHoliday\App\Tasks\Handlers\ReconcileOrdersHandler;
@@ -198,7 +201,13 @@ $commands = [
             return 64;
         }
         $context = json_decode($contextJson, true, flags: JSON_THROW_ON_ERROR);
-        $proposal = $app->container()->get(AgentService::class)->act($taskType, $prompt, $context);
+        try {
+            $proposal = $app->container()->get(AgentService::class)->act($taskType, $prompt, $context);
+        } catch (DomainException $error) {
+            fwrite(STDERR, "Not authorized: {$error->getMessage()}\n");
+
+            return 1;
+        }
         echo json_encode($proposal, JSON_THROW_ON_ERROR | JSON_PRETTY_PRINT), "\n";
 
         return $proposal['status'] === 'executed' ? 0 : 1;
@@ -207,10 +216,70 @@ $commands = [
     'agent:proposals' => static function () use ($app): int {
         foreach ($app->container()->get(AgentProposalRepository::class)->recent() as $proposal) {
             printf(
-                "#%-5d %-9s %-20s %-8s cost_cents=%-5d %s\n",
+                "#%-5d %-9s %-20s %-8s cost_cents=%-9.4f %s\n",
                 $proposal['id'], $proposal['status'], $proposal['task_type'],
-                $proposal['action_type'] ?? '-', $proposal['cost_cents'], $proposal['created_at'],
+                $proposal['action_type'] ?? '-', (float) $proposal['cost_cents'], $proposal['created_at'],
             );
+        }
+
+        return 0;
+    },
+
+    'agent:objective:set' => static function (array $args) use ($app): int {
+        [$description, $priority] = $args + [null, '0'];
+        if ($description === null) {
+            fwrite(STDERR, "Usage: agent:objective:set DESCRIPTION [PRIORITY]\n");
+
+            return 64;
+        }
+        $id = $app->container()->get(ObjectiveRepository::class)->create($description, (int) $priority);
+        echo "Created objective #{$id}.\n";
+
+        return 0;
+    },
+
+    'agent:objective:list' => static function (array $args) use ($app): int {
+        foreach ($app->container()->get(ObjectiveRepository::class)->all($args[0] ?? null) as $objective) {
+            printf("#%-5d %-10s priority=%-3d %s\n", $objective['id'], $objective['status'], $objective['priority'], $objective['description']);
+        }
+
+        return 0;
+    },
+
+    // A deterministic aggregation, not an AI-generated summary: owner reporting should never
+    // depend on, or cost, a provider call.
+    'agent:report' => static function () use ($app): int {
+        $settings = $app->container()->get(OperationalSettings::class);
+        $proposals = $app->container()->get(AgentProposalRepository::class);
+        $ledger = $app->container()->get(LedgerRepository::class);
+
+        $dailyBudget = (float) $settings->get('ai_daily_budget_cents', '0');
+        $totalCapital = (float) $settings->get('total_operating_capital_cents', '0');
+        $spentToday = $proposals->costTodayCents();
+        $spentTotal = $proposals->costAllTimeCents() + (float) $ledger->totals()['expense_cents'];
+
+        printf("Suspended: %s\n", $settings->isSuspended() ? 'yes' : 'no');
+        printf("AI budget today: %.4f / %.4f cents\n", $spentToday, $dailyBudget);
+        printf("Total operating capital used: %.4f / %.4f cents\n", $spentTotal, $totalCapital);
+
+        echo "\nObjectives:\n";
+        foreach ($app->container()->get(ObjectiveRepository::class)->all() as $objective) {
+            printf("  #%-5d %-10s priority=%-3d %s\n", $objective['id'], $objective['status'], $objective['priority'], $objective['description']);
+        }
+
+        echo "\nOpportunities:\n";
+        foreach ($app->container()->get(OpportunityRepository::class)->all() as $opportunity) {
+            printf("  #%-5d %-10s score=%-4s %s\n", $opportunity['id'], $opportunity['status'], $opportunity['evaluation_score'] ?? '-', $opportunity['description']);
+        }
+
+        echo "\nRecent proposals:\n";
+        foreach ($proposals->recent(10) as $proposal) {
+            printf("  #%-5d %-9s %-20s %s\n", $proposal['id'], $proposal['status'], $proposal['task_type'], $proposal['action_type'] ?? '-');
+        }
+
+        echo "\nPending owner attention:\n";
+        foreach ($app->container()->get(ActivityLog::class)->pendingOwnerAttention() as $entry) {
+            printf("  [%s] %s: %s\n", $entry['occurred_at'], $entry['level'], $entry['summary']);
         }
 
         return 0;
@@ -248,6 +317,7 @@ $commands = [
             $app->container()->get(ReconcileOrdersHandler::class),
             $app->container()->get(SendOutboundMailHandler::class),
             $app->container()->get(IngestMailHandler::class),
+            $app->container()->get(AgentReasoningHandler::class),
         ];
         $dispatcher = new Dispatcher(
             $pdo,
@@ -309,7 +379,7 @@ $commands = [
 
         try {
             $pdo = $app->container()->get(PDO::class);
-            foreach (['products', 'ledger_entries', 'tasks', 'activity_log', 'operational_settings', 'orders', 'order_reversals', 'checkout_rate_limits', 'contacts', 'conversations', 'messages', 'suppressions', 'agent_proposals'] as $table) {
+            foreach (['products', 'ledger_entries', 'tasks', 'activity_log', 'operational_settings', 'orders', 'order_reversals', 'checkout_rate_limits', 'contacts', 'conversations', 'messages', 'suppressions', 'agent_proposals', 'objectives', 'opportunities'] as $table) {
                 $pdo->query("SELECT 1 FROM {$table} LIMIT 0");
             }
         } catch (Throwable $error) {
@@ -341,10 +411,13 @@ $commands = [
             }
         }
 
-        $dailyBudgetCents = (int) $app->container()->get(OperationalSettings::class)->get('ai_daily_budget_cents', '0');
+        $dailyBudgetCents = (float) $app->container()->get(OperationalSettings::class)->get('ai_daily_budget_cents', '0');
         if ($dailyBudgetCents > 0) {
             if ($app->config('agent.ai_api_key') === '' || $app->config('agent.ai_model') === '') {
                 $failures[] = 'An AI spending budget is set but AI_API_KEY or AI_MODEL is not configured.';
+            }
+            if ((float) $app->config('agent.ai_input_price_cents_per_1k') <= 0 || (float) $app->config('agent.ai_output_price_cents_per_1k') <= 0) {
+                $failures[] = 'An AI spending budget is set but AI_INPUT_PRICE_CENTS_PER_1K or AI_OUTPUT_PRICE_CENTS_PER_1K is not a positive price; paid inference fails closed until both are set.';
             }
         }
 

@@ -7,11 +7,15 @@ use LjHoliday\App\Agent\AgentActionExecutor;
 use LjHoliday\App\Agent\AgentProposalRepository;
 use LjHoliday\App\Agent\AgentService;
 use LjHoliday\App\Agent\AnthropicProvider;
+use LjHoliday\App\Agent\ObjectiveRepository;
+use LjHoliday\App\Agent\OpportunityRepository;
+use LjHoliday\App\Business\ActivityLog;
+use LjHoliday\App\Business\LedgerRepository;
 use LjHoliday\App\Business\OperationalSettings;
+use LjHoliday\App\Business\ProductRepository;
 use LjHoliday\App\Commerce\CheckoutService;
 use LjHoliday\App\Commerce\OrderRepository;
 use LjHoliday\App\Commerce\StripeGateway;
-use LjHoliday\App\Business\ActivityLog;
 use LjHoliday\App\Communications\ContactRepository;
 use LjHoliday\App\Communications\ConversationRepository;
 use LjHoliday\App\Communications\IdentityResolver;
@@ -20,6 +24,7 @@ use LjHoliday\App\Communications\MessageRepository;
 use LjHoliday\App\Communications\OutboundMessageService;
 use LjHoliday\App\Communications\SuppressionRepository;
 use LjHoliday\App\Database\Connection;
+use LjHoliday\App\Tasks\Handlers\AgentReasoningHandler;
 use LjHoliday\App\Tasks\Handlers\IngestMailHandler;
 use LjHoliday\App\Tasks\TaskQueue;
 use LjHoliday\Framework\Application;
@@ -82,6 +87,9 @@ $app->container()->bind(AgentActionExecutor::class, static function (Container $
         $c->get(ConversationRepository::class),
         $c->get(OutboundMessageService::class),
         $c->get(ActivityLog::class),
+        $c->get(ObjectiveRepository::class),
+        $c->get(OpportunityRepository::class),
+        $c->get(ProductRepository::class),
     );
 });
 $app->container()->bind(AgentService::class, static function (Container $c): AgentService {
@@ -90,6 +98,17 @@ $app->container()->bind(AgentService::class, static function (Container $c): Age
         $c->get(AgentProposalRepository::class),
         $c->get(AgentActionExecutor::class),
         $c->get(OperationalSettings::class),
+        $c->get(ActivityLog::class),
+        $c->get(LedgerRepository::class),
+    );
+});
+$app->container()->bind(AgentReasoningHandler::class, static function (Container $c): AgentReasoningHandler {
+    return new AgentReasoningHandler(
+        $c->get(ObjectiveRepository::class),
+        $c->get(OpportunityRepository::class),
+        $c->get(AgentProposalRepository::class),
+        $c->get(AgentService::class),
+        $c->get(TaskQueue::class),
         $c->get(ActivityLog::class),
     );
 });
