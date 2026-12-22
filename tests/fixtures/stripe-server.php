@@ -105,6 +105,30 @@ if ($method === 'GET' && preg_match('~^/v1/payment_intents/(pi_[a-zA-Z0-9_]+)$~D
     }
 }
 
+// Bare list endpoints, for bin/console stripe:verify (tests/stripe_verify.php) to exercise
+// read access to each resource with a plain limit=1 call, independent of every other route
+// above that simulates a specific real scenario. deny_<resource>.flag, if present, makes that
+// one resource's list call look exactly like a restricted key lacking that permission, so the
+// command's own "FAIL ... (permission denied)" branch can be exercised, not just its "ok" one.
+foreach ([
+    'products' => '/v1/products',
+    'prices' => '/v1/prices',
+    'checkout/sessions' => '/v1/checkout/sessions',
+    'payment_intents' => '/v1/payment_intents',
+    'charges' => '/v1/charges',
+    'balance_transactions' => '/v1/balance_transactions',
+] as $flagName => $listPath) {
+    if ($method === 'GET' && $path === $listPath && !isset($_GET['lookup_keys']) && !isset($_GET['query'])) {
+        if (is_file($directory . '/deny_' . str_replace('/', '_', $flagName) . '.flag')) {
+            http_response_code(403);
+            echo json_encode(['error' => ['type' => 'invalid_request_error', 'code' => 'permission_denied', 'message' => "This API key does not have permission to perform this list operation on resource: {$flagName}."]]);
+            exit;
+        }
+        echo json_encode(['object' => 'list', 'data' => [], 'has_more' => false]);
+        exit;
+    }
+}
+
 // Stands in for Stripe's own Products/Prices API, for StripeProductService's test-mode
 // provisioning (tests/commerce.php, tests/e2e.php). Each object is stored as a file keyed by
 // its own id, exactly like the Checkout/PaymentIntent fixtures above.

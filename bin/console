@@ -19,6 +19,7 @@ use LjHoliday\App\Communications\SuppressionRepository;
 use LjHoliday\App\Database\Migrator;
 use LjHoliday\App\Tasks\Dispatcher;
 use LjHoliday\App\Commerce\ShelfpressReconciliationService;
+use LjHoliday\App\Commerce\StripeGateway;
 use LjHoliday\App\Tasks\Handlers\AgentReasoningHandler;
 use LjHoliday\App\Tasks\Handlers\IngestMailHandler;
 use LjHoliday\App\Tasks\Handlers\PruneActivityLogHandler;
@@ -535,6 +536,60 @@ $commands = [
         echo "PASS PHP, database schema and application configuration.\n";
 
         return 0;
+    },
+
+    // Checks only what a single-item list call on each resource can show: that the configured
+    // key authenticates and has read access there. It makes no Products/Prices/Checkout
+    // Session, i.e. no mutating, call -- Stripe restricted keys expose no API to introspect
+    // their own configured write permissions, so confirming create/update access (Products,
+    // Prices, Checkout Sessions) is left to the Stripe Dashboard's own display of the key's
+    // scopes; this command says so explicitly rather than silently skipping it. StripeGateway's
+    // own test-mode enforcement (client() refuses a live key unless COMMERCE_LIVE_AUTHORIZED is
+    // set) applies here exactly as it does to every other caller, so this never risks running
+    // against a live account by accident.
+    'stripe:verify' => static function () use ($app): int {
+        try {
+            $client = $app->container()->get(StripeGateway::class)->client();
+        } catch (Throwable $error) {
+            fwrite(STDERR, "FAIL could not construct a Stripe client: {$error->getMessage()}\n");
+
+            return 1;
+        }
+
+        $reads = [
+            'Products: read' => static fn () => $client->products->all(['limit' => 1]),
+            'Prices: read' => static fn () => $client->prices->all(['limit' => 1]),
+            'Checkout Sessions: read' => static fn () => $client->checkout->sessions->all(['limit' => 1]),
+            'Payment Intents: read' => static fn () => $client->paymentIntents->all(['limit' => 1]),
+            'Charges: read' => static fn () => $client->charges->all(['limit' => 1]),
+            'Balance Transactions: read' => static fn () => $client->balanceTransactions->all(['limit' => 1]),
+        ];
+
+        $failed = false;
+        foreach ($reads as $label => $call) {
+            try {
+                $call();
+                printf("%-4s %s\n", 'ok', $label);
+            } catch (\Stripe\Exception\PermissionException $error) {
+                printf("%-4s %s (%s)\n", 'FAIL', $label, $error->getMessage());
+                $failed = true;
+            } catch (\Stripe\Exception\AuthenticationException $error) {
+                printf("%-4s %s (%s)\n", 'FAIL', $label, $error->getMessage());
+                $failed = true;
+            } catch (\Stripe\Exception\ApiErrorException $error) {
+                // Any other API error (rate limit, network, a malformed request) is not a
+                // permissions finding one way or the other -- say so rather than guessing.
+                printf("%-4s %s (unable to determine: %s)\n", '????', $label, $error->getMessage());
+            }
+        }
+
+        echo "\nWrite permissions (Products/Prices/Checkout Sessions create and update) cannot be\n"
+            . "confirmed without an actual mutating call, which this command deliberately never\n"
+            . "makes. Confirm those against the Stripe Dashboard's display of this restricted key's\n"
+            . "configured scopes instead. See docs/deployment.md Section 9 for the full, minimum\n"
+            . "permission set this application needs.\n";
+
+        return $failed ? 1 : 0;
     },
 ];
 
