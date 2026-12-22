@@ -814,20 +814,28 @@ try {
         $app->container()->get(AdministrativeExpenseRepository::class),
     );
     $threwUncertain = false;
-    // AgentService::act() logs the uncertain call with requiresOwnerAttention: true, which
-    // enqueues an owner_notification.immediate task -- captured by exact id below so cleanup
-    // removes precisely the row this one call created, nothing identified by when it happened.
-    $ownerNotificationIdsBeforeUncertain = ownerNotificationTaskIds($pdo);
     try {
         $uncertainAgent->act($taskType, 'Draft a reply.', []);
     } catch (AiProviderUncertainException) {
         $threwUncertain = true;
     }
     $check($threwUncertain, 'a provider call with no response at all raises uncertainty, not a definite failure');
-    $ownerNotificationIdsFromUncertain = array_diff(ownerNotificationTaskIds($pdo), $ownerNotificationIdsBeforeUncertain);
 
     $uncertainProposal = current(array_filter($proposals->recent(5), static fn (array $p) => $p['task_type'] === $taskType && $p['status'] === 'uncertain'));
     $check($uncertainProposal !== false, 'the proposal is left in an uncertain state awaiting reconciliation');
+    // AgentService::act() logs the uncertain call with requiresOwnerAttention: true, which
+    // enqueues an owner_notification.immediate task carrying subject_type: 'agent_proposal' and
+    // this exact, real proposal id -- a uniquely identifying reference to a record this test
+    // itself owns, never a before/after id diff that an unrelated concurrent notification could
+    // be swept up in.
+    $uncertainProposalNotificationTaskIds = $pdo->prepare(
+        "SELECT id FROM tasks WHERE task_type = 'owner_notification.immediate'
+         AND JSON_UNQUOTE(JSON_EXTRACT(payload, '$.subject_type')) = 'agent_proposal'
+         AND JSON_UNQUOTE(JSON_EXTRACT(payload, '$.subject_id')) = ?",
+    );
+    $uncertainProposalNotificationTaskIds->execute([(string) $uncertainProposal['id']]);
+    $uncertainProposalNotificationTaskIds = array_map('intval', $uncertainProposalNotificationTaskIds->fetchAll(PDO::FETCH_COLUMN));
+    $check(count($uncertainProposalNotificationTaskIds) === 1, 'the uncertain call enqueues exactly one owner notification, tied to this exact proposal');
     $reservedEstimate = $deadProvider->estimateMaxCostCents('Draft a reply.', []);
     $check(abs((float) $uncertainProposal['cost_cents'] - $reservedEstimate) < 0.0001, 'an uncertain proposal keeps its full worst-case reservation, never settled to a guessed cost');
     $check(($proposals->costTodayCents()) >= $reservedEstimate, 'an uncertain proposal still counts at its reserved cost against the budget until reconciled');
@@ -836,9 +844,9 @@ try {
     $resolved = $proposals->find((int) $uncertainProposal['id']);
     $check($resolved['status'] === 'failed' && abs((float) $resolved['cost_cents'] - 0.0123) < 0.0001, 'reconciling an uncertain proposal against the provider\'s own billing record settles its real cost');
 } finally {
-    if (isset($ownerNotificationIdsFromUncertain) && $ownerNotificationIdsFromUncertain !== []) {
-        $placeholders = implode(',', array_fill(0, count($ownerNotificationIdsFromUncertain), '?'));
-        $pdo->prepare("DELETE FROM tasks WHERE id IN ({$placeholders})")->execute(array_values($ownerNotificationIdsFromUncertain));
+    if (isset($uncertainProposalNotificationTaskIds) && $uncertainProposalNotificationTaskIds !== []) {
+        $placeholders = implode(',', array_fill(0, count($uncertainProposalNotificationTaskIds), '?'));
+        $pdo->prepare("DELETE FROM tasks WHERE id IN ({$placeholders})")->execute(array_values($uncertainProposalNotificationTaskIds));
     }
     $cleanup();
 }

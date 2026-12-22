@@ -63,23 +63,6 @@ function acquireSharedTestLock(PDO $pdo): void
 }
 
 /**
- * The id of every owner_notification.* task row that exists right now. Used in an exact
- * before/after diff around one specific, narrow action a test takes (a single uncertain
- * provider call, a single handler invocation): the ids present after but absent before are
- * exactly the rows that action created, nothing else, regardless of what else exists in the
- * shared tasks table or when it was created. Deliberately not a watermark/range comparison --
- * an id or time range cannot distinguish this test's own row from an unrelated one (a real
- * webhook, a real cron run) that happens to land in the same window, so cleanup must identify
- * the exact rows it created, never "whatever appeared afterward."
- *
- * @return list<int>
- */
-function ownerNotificationTaskIds(PDO $pdo): array
-{
-    return array_map('intval', $pdo->query("SELECT id FROM tasks WHERE task_type LIKE 'owner_notification.%'")->fetchAll(PDO::FETCH_COLUMN));
-}
-
-/**
  * Starts a real php -S instance serving the actual application, with the given env overrides
  * applied before bootstrap/app.php loads (through a tiny router wrapper, since this is a
  * separate process from the test script's own). Shared by every admin-dashboard test

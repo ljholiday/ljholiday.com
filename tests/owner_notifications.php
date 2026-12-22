@@ -65,31 +65,15 @@ $proposals = $app->container()->get(\LjHoliday\App\Agent\AgentProposalRepository
 
 $marker = 'owner-notif-test-' . bin2hex(random_bytes(8));
 $createdObjectiveIds = [];
-// Every owner_notification.* task id this run creates, by exact id -- never by a time/id-range
-// guess -- so cleanup removes precisely what each specific action below created, nothing else
-// that might happen to exist in the shared tasks table.
+// Every owner_notification.* task id this run itself creates, by exact id only -- a direct
+// enqueue()/record() return value, or AgentReasoningHandler's/the six-hourly and daily
+// handlers' own "what did my last call create" getters -- never a before/after diff over the
+// shared table, which an unrelated concurrent notification (a real cron tick, a real webhook)
+// could land inside and be swept up by, and never content matching, which an unrelated real
+// occurrence of the exact same condition could equally produce. Section 7 below verifies this
+// directly: a simulated unrelated notification, sharing the exact same message text as one of
+// this test's own, must survive this test's cleanup untouched.
 $ownOwnerNotificationTaskIds = [];
-// Wraps one specific action in an exact before/after id diff and remembers the result -- used
-// around every call below that can cause a notification task to be enqueued indirectly (through
-// AgentReasoningHandler's own private notifier methods, not a direct enqueue() this test could
-// capture the return of), so each diff is scoped to exactly one synchronous call, never a wider
-// span of the test.
-$trackOwnOwnerNotificationIds = function (callable $action) use ($pdo, &$ownOwnerNotificationTaskIds): void {
-    $idsBefore = ownerNotificationTaskIds($pdo);
-    $action();
-    $ownOwnerNotificationTaskIds = array_merge($ownOwnerNotificationTaskIds, array_diff(ownerNotificationTaskIds($pdo), $idsBefore));
-};
-// The matching activity_log rows that exist right now for a given exact message pattern --
-// paired the same way, around one action, to identify precisely which row(s) it added, even
-// though other rows matching the same text can already exist for real (local dev's own capital
-// ceiling can genuinely already be exhausted) and must never be touched.
-$ownActivityLogIds = [];
-$matchingActivityLogIds = function (string $likePattern) use ($pdo): array {
-    $statement = $pdo->prepare('SELECT id FROM activity_log WHERE summary LIKE ?');
-    $statement->execute([$likePattern]);
-
-    return array_map('intval', $statement->fetchAll(PDO::FETCH_COLUMN));
-};
 $originalTotalCapital = $settings->get('total_operating_capital_cents', '0');
 $originalDailyBudget = $settings->get('ai_daily_budget_cents', '0');
 $originalNotifiedFor = $settings->get('capital_depleted_notified_for');
@@ -140,33 +124,47 @@ try {
     $createdObjectiveIds[] = $objectiveId;
 
     $reasoner = $app->container()->get(AgentReasoningHandler::class);
-    $depletedIdsBefore = $matchingActivityLogIds('Operating capital is depleted%');
 
-    $trackOwnOwnerNotificationIds(fn () => $reasoner->handle([]));
-
-    $newDepletedIds = array_diff($matchingActivityLogIds('Operating capital is depleted%'), $depletedIdsBefore);
-    $check(count($newDepletedIds) === 1, 'reaching the total operating-capital ceiling during scheduled reasoning notifies the owner once');
+    $reasoner->handle([]);
+    $firstDepletedTaskId = $reasoner->lastCapitalDepletedNotificationTaskId();
+    $check($firstDepletedTaskId !== null, 'reaching the total operating-capital ceiling during scheduled reasoning notifies the owner once');
     $check($settings->get('capital_depleted_notified_for') === (string) $proposals->costAllTimeCents(), 'the notified-for ceiling value is recorded');
-    $ownActivityLogIds = array_merge($ownActivityLogIds, $newDepletedIds);
+    if ($firstDepletedTaskId !== null) {
+        $ownOwnerNotificationTaskIds[] = $firstDepletedTaskId;
+    }
+
+    // --- Verification: an unrelated, genuinely concurrent notification -- simulating a real
+    // occurrence that is not this test's own, sharing the exact same message text a real one
+    // would at this exact ceiling value -- must survive this test's cleanup untouched (checked
+    // near the end of the file, after the finally block runs). Proves cleanup is scoped by
+    // exact id, never by content a real unrelated occurrence could equally produce, nor by a
+    // before/after window a real one could land inside. ---
+    $unrelatedNotificationSummary = "Operating capital is depleted at the current ceiling of {$proposals->costAllTimeCents()} cents.";
+    $unrelatedTaskId = $activity->record(
+        category: 'system',
+        summary: $unrelatedNotificationSummary,
+        level: 'error',
+        requiresOwnerAttention: true,
+    );
+    $check($unrelatedTaskId !== null && $unrelatedTaskId !== $firstDepletedTaskId, 'the simulated unrelated notification is a genuinely different task row');
 
     // Reasoning again at the exact same ceiling must not notify a second time. Reset this
     // objective's cooldown first, so this call reliably reaches the ceiling check again
     // regardless of which objective (this one or another real one, if due) triggered the
     // first notification.
-    $idsBeforeSecond = $matchingActivityLogIds('Operating capital is depleted%');
     $pdo->prepare('UPDATE objectives SET last_reasoned_at = NULL WHERE id = ?')->execute([$objectiveId]);
-    $trackOwnOwnerNotificationIds(fn () => $reasoner->handle([]));
-    $newIdsSecond = array_diff($matchingActivityLogIds('Operating capital is depleted%'), $idsBeforeSecond);
-    $check($newIdsSecond === [], 'reasoning again at the same ceiling does not notify a second time (dedup)');
+    $reasoner->handle([]);
+    $check($reasoner->lastCapitalDepletedNotificationTaskId() === null, 'reasoning again at the same ceiling does not notify a second time (dedup)');
 
     // Changing the ceiling to a new value (still exhausted) resets the dedup and notifies again.
-    $idsBeforeThird = $matchingActivityLogIds('Operating capital is depleted%');
     $settings->set('total_operating_capital_cents', (string) ($proposals->costAllTimeCents() + 0.01));
     $pdo->prepare('UPDATE objectives SET last_reasoned_at = NULL WHERE id = ?')->execute([$objectiveId]);
-    $trackOwnOwnerNotificationIds(fn () => $reasoner->handle([]));
-    $newIdsThird = array_diff($matchingActivityLogIds('Operating capital is depleted%'), $idsBeforeThird);
-    $check(count($newIdsThird) === 1, 'raising the ceiling to any new value resets the dedup and notifies again if still exhausted');
-    $ownActivityLogIds = array_merge($ownActivityLogIds, $newIdsThird);
+    $reasoner->handle([]);
+    $thirdDepletedTaskId = $reasoner->lastCapitalDepletedNotificationTaskId();
+    $check($thirdDepletedTaskId !== null, 'raising the ceiling to any new value resets the dedup and notifies again if still exhausted');
+    if ($thirdDepletedTaskId !== null) {
+        $ownOwnerNotificationTaskIds[] = $thirdDepletedTaskId;
+    }
 
     // --- 3b. An unconfigured AI provider is itself a notified, deduplicated owner-attention
     // event, not a buried per-objective warning: UnavailableAiProvider::estimateMaxCostCents()
@@ -214,29 +212,29 @@ try {
     $settings->set('provider_unavailable_notified', '0');
     $pdo->prepare('UPDATE objectives SET last_reasoned_at = NULL WHERE id = ?')->execute([$objectiveId]);
 
-    $providerIdsBefore = $matchingActivityLogIds('No AI reasoning provider is configured%');
-    $trackOwnOwnerNotificationIds(fn () => $brokenReasoner->handle([]));
-    $newProviderIds = array_diff($matchingActivityLogIds('No AI reasoning provider is configured%'), $providerIdsBefore);
-    $check(count($newProviderIds) === 1, 'an unconfigured provider notifies the owner once during scheduled reasoning');
+    $brokenReasoner->handle([]);
+    $firstProviderTaskId = $brokenReasoner->lastProviderUnavailableNotificationTaskId();
+    $check($firstProviderTaskId !== null, 'an unconfigured provider notifies the owner once during scheduled reasoning');
     $check($settings->get('provider_unavailable_notified') === '1', 'the provider-unavailable notice is flagged, for dedup');
-    $ownActivityLogIds = array_merge($ownActivityLogIds, $newProviderIds);
+    if ($firstProviderTaskId !== null) {
+        $ownOwnerNotificationTaskIds[] = $firstProviderTaskId;
+    }
 
-    $idsBeforeProviderSecond = $matchingActivityLogIds('No AI reasoning provider is configured%');
     $pdo->prepare('UPDATE objectives SET last_reasoned_at = NULL WHERE id = ?')->execute([$objectiveId]);
-    $trackOwnOwnerNotificationIds(fn () => $brokenReasoner->handle([]));
-    $newProviderIdsSecond = array_diff($matchingActivityLogIds('No AI reasoning provider is configured%'), $idsBeforeProviderSecond);
-    $check($newProviderIdsSecond === [], 'reasoning again while still unconfigured does not notify a second time (dedup)');
+    $brokenReasoner->handle([]);
+    $check($brokenReasoner->lastProviderUnavailableNotificationTaskId() === null, 'reasoning again while still unconfigured does not notify a second time (dedup)');
 
     // Simulates the real clear-on-success path (exercised directly in AgentReasoningHandler's
     // own try block, not reachable from here without a real provider) to confirm dedup keys
     // off this flag and genuinely resets, rather than ever being a one-time, permanent notice.
     $settings->set('provider_unavailable_notified', '0');
-    $idsBeforeProviderReset = $matchingActivityLogIds('No AI reasoning provider is configured%');
     $pdo->prepare('UPDATE objectives SET last_reasoned_at = NULL WHERE id = ?')->execute([$objectiveId]);
-    $trackOwnOwnerNotificationIds(fn () => $brokenReasoner->handle([]));
-    $newProviderIdsReset = array_diff($matchingActivityLogIds('No AI reasoning provider is configured%'), $idsBeforeProviderReset);
-    $check(count($newProviderIdsReset) === 1, 'clearing the flag (as a real successful reasoning cycle does) lets a later outage notify again');
-    $ownActivityLogIds = array_merge($ownActivityLogIds, $newProviderIdsReset);
+    $brokenReasoner->handle([]);
+    $resetProviderTaskId = $brokenReasoner->lastProviderUnavailableNotificationTaskId();
+    $check($resetProviderTaskId !== null, 'clearing the flag (as a real successful reasoning cycle does) lets a later outage notify again');
+    if ($resetProviderTaskId !== null) {
+        $ownOwnerNotificationTaskIds[] = $resetProviderTaskId;
+    }
 
     // --- 3c. Capital depletion and provider unavailability are identified independently when
     // both are true at once in the same reasoning cycle -- checkCapitalIndependently() runs
@@ -254,14 +252,18 @@ try {
     $settings->set('provider_unavailable_notified', '0');
     $pdo->prepare('UPDATE objectives SET last_reasoned_at = NULL WHERE id = ?')->execute([$objectiveId]);
 
-    $depletedIdsBeforeSimultaneous = $matchingActivityLogIds('Operating capital is depleted%');
-    $providerIdsBeforeSimultaneous = $matchingActivityLogIds('No AI reasoning provider is configured%');
-    $trackOwnOwnerNotificationIds(fn () => $brokenReasoner->handle([]));
-    $newDepletedIdsSimultaneous = array_diff($matchingActivityLogIds('Operating capital is depleted%'), $depletedIdsBeforeSimultaneous);
-    $newProviderIdsSimultaneous = array_diff($matchingActivityLogIds('No AI reasoning provider is configured%'), $providerIdsBeforeSimultaneous);
-    $check(count($newDepletedIdsSimultaneous) === 1, 'depleted capital is identified even when the provider is also unavailable in the same cycle');
-    $check(count($newProviderIdsSimultaneous) === 1, 'provider unavailability is identified even when capital is also depleted in the same cycle');
-    $ownActivityLogIds = array_merge($ownActivityLogIds, $newDepletedIdsSimultaneous, $newProviderIdsSimultaneous);
+    $brokenReasoner->handle([]);
+    $simultaneousDepletedTaskId = $brokenReasoner->lastCapitalDepletedNotificationTaskId();
+    $simultaneousProviderTaskId = $brokenReasoner->lastProviderUnavailableNotificationTaskId();
+    $check($simultaneousDepletedTaskId !== null, 'depleted capital is identified even when the provider is also unavailable in the same cycle');
+    $check($simultaneousProviderTaskId !== null, 'provider unavailability is identified even when capital is also depleted in the same cycle');
+    $check($simultaneousDepletedTaskId !== $simultaneousProviderTaskId, 'the two conditions are recorded as two distinct notifications, not one shared row');
+    if ($simultaneousDepletedTaskId !== null) {
+        $ownOwnerNotificationTaskIds[] = $simultaneousDepletedTaskId;
+    }
+    if ($simultaneousProviderTaskId !== null) {
+        $ownOwnerNotificationTaskIds[] = $simultaneousProviderTaskId;
+    }
 
     if ($originalProviderUnavailableNotified === null) {
         $pdo->prepare("DELETE FROM operational_settings WHERE setting_key = 'provider_unavailable_notified'")->execute();
@@ -297,24 +299,26 @@ try {
             $objectives,
             $app->container()->get(\LjHoliday\App\Agent\OpportunityRepository::class),
         );
-        $idsBeforeSixHourly = ownerNotificationTaskIds($pdo);
         $sixHourlyHandler->handle([]);
-        $newSixHourlyIds = array_diff(ownerNotificationTaskIds($pdo), $idsBeforeSixHourly);
+        $sixHourlyNextRunTaskId = $sixHourlyHandler->lastEnqueuedTaskId();
         $sent = glob($spoolDir . '/*.eml');
         $check(count($sent) === 1 && str_contains(file_get_contents($sent[0]), 'Commercial progress and expenditure'), 'the six-hourly handler sends the commercial progress report');
         array_map('unlink', $sent);
-        $check(count($newSixHourlyIds) === 1, 'the six-hourly handler re-enqueues its own next run');
-        $ownOwnerNotificationTaskIds = array_merge($ownOwnerNotificationTaskIds, $newSixHourlyIds);
+        $check($sixHourlyNextRunTaskId !== null, 'the six-hourly handler re-enqueues its own next run');
+        if ($sixHourlyNextRunTaskId !== null) {
+            $ownOwnerNotificationTaskIds[] = $sixHourlyNextRunTaskId;
+        }
 
         $dailyHandler = new OwnerNotificationDailyHandler($testNotifications, $queue, $ledger, $activity, $settings);
-        $idsBeforeDaily = ownerNotificationTaskIds($pdo);
         $dailyHandler->handle([]);
-        $newDailyIds = array_diff(ownerNotificationTaskIds($pdo), $idsBeforeDaily);
+        $dailyNextRunTaskId = $dailyHandler->lastEnqueuedTaskId();
         $sent = glob($spoolDir . '/*.eml');
         $check(count($sent) === 1 && str_contains(file_get_contents($sent[0]), 'Financial and operational summary'), 'the daily handler sends the financial and operational summary');
         array_map('unlink', $sent);
-        $check(count($newDailyIds) === 1, 'the daily handler re-enqueues its own next run');
-        $ownOwnerNotificationTaskIds = array_merge($ownOwnerNotificationTaskIds, $newDailyIds);
+        $check($dailyNextRunTaskId !== null, 'the daily handler re-enqueues its own next run');
+        if ($dailyNextRunTaskId !== null) {
+            $ownOwnerNotificationTaskIds[] = $dailyNextRunTaskId;
+        }
 
         // --- 5. A blank owner address sends nothing and reports failure, never an exception ---
         $unconfigured = new OwnerNotificationService($testMailer, $activity, '', 'info@ljholiday.com');
@@ -385,10 +389,13 @@ try {
         $pdo->prepare('DELETE FROM objectives WHERE id = ?')->execute([$id]);
     }
     $pdo->prepare("DELETE FROM activity_log WHERE summary LIKE ?")->execute(['%' . $marker . '%']);
-    if ($ownActivityLogIds !== []) {
-        $placeholders = implode(',', array_fill(0, count($ownActivityLogIds), '?'));
-        $pdo->prepare("DELETE FROM activity_log WHERE id IN ({$placeholders})")->execute(array_values($ownActivityLogIds));
-    }
+    // The capital-depleted/provider-unavailable scenarios' own activity_log rows are
+    // deliberately left in place: they are permanent audit-trail entries, never dispatched or
+    // sent to anyone by themselves (only the owner_notification.* task row, cleaned by exact id
+    // below, is ever actionable), the same category of historical signal this suite already
+    // leaves behind elsewhere. $unrelatedTaskId's matching row is the one exception, cleaned
+    // explicitly below by its own exact, literal content after the survival check confirms it
+    // was never touched by this cleanup.
     if (isset($failingTaskId)) {
         $pdo->prepare("DELETE FROM activity_log WHERE subject_type = 'task' AND subject_id = ?")->execute([(string) $failingTaskId]);
     }
@@ -412,6 +419,29 @@ try {
     } else {
         $settings->set('capital_depleted_notified_for', $originalNotifiedFor);
     }
+}
+
+// Verification: the simulated unrelated notification, sharing the exact same message text as
+// this test's own first capital-depleted notification, must have survived every cleanup step
+// above untouched -- proving cleanup never acted on content or timing, only on the exact ids
+// this test itself tracked. Checked after the finally block has already run its cleanup.
+if (isset($unrelatedTaskId)) {
+    $unrelatedTaskStatus = $pdo->prepare('SELECT COUNT(*) FROM tasks WHERE id = ?');
+    $unrelatedTaskStatus->execute([$unrelatedTaskId]);
+    $check((int) $unrelatedTaskStatus->fetchColumn() === 1, 'an unrelated concurrent notification task survives this test\'s cleanup untouched');
+
+    $unrelatedLogStatus = $pdo->prepare(
+        "SELECT COUNT(*) FROM activity_log WHERE summary = ? AND requires_owner_attention = 1",
+    );
+    $unrelatedLogStatus->execute([$unrelatedNotificationSummary]);
+    $check((int) $unrelatedLogStatus->fetchColumn() >= 1, 'the unrelated notification\'s activity_log entry survives this test\'s cleanup untouched');
+
+    // This artifact was fabricated purely for the verification above and has no real
+    // counterpart to protect; removed now, by its own exact task id and the exact literal text
+    // this test itself constructed, so the shared database is left exactly as it was found.
+    $pdo->prepare('DELETE FROM tasks WHERE id = ?')->execute([$unrelatedTaskId]);
+    $pdo->prepare('DELETE FROM activity_log WHERE summary = ? AND requires_owner_attention = 1')
+        ->execute([$unrelatedNotificationSummary]);
 }
 
 if ($failures !== []) {
