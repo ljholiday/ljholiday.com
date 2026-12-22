@@ -46,4 +46,24 @@ return [
         // Loopback-only: points Stripe API calls at a local test fixture instead of stripe.com.
         'stripe_mock_url' => $env('STRIPE_MOCK_URL', ''),
     ],
+    'communications' => [
+        'outbound_enabled' => $boolean('OUTBOUND_MAIL_ENABLED', false),
+        'identities' => [
+            'sales' => $env('MAIL_IDENTITY_SALES', 'sales@ljholiday.com'),
+            'support' => $env('MAIL_IDENTITY_SUPPORT', 'support@ljholiday.com'),
+            'info' => $env('MAIL_IDENTITY_INFO', 'info@ljholiday.com'),
+        ],
+        // Local integration only: writes .eml files here instead of calling mail(). Leave
+        // blank in production.
+        'mail_spool' => $env('MAIL_SPOOL', ''),
+        'mail_envelope_from' => $env('MAIL_ENVELOPE_FROM', ''),
+        'imap' => [
+            'host' => $env('IMAP_HOST', ''),
+            'port' => (int) $env('IMAP_PORT', '993'),
+            'tls' => $boolean('IMAP_TLS', true),
+            'username' => $env('IMAP_USERNAME', ''),
+            'password' => $env('IMAP_PASSWORD', ''),
+            'mailbox' => $env('IMAP_MAILBOX', 'INBOX'),
+        ],
+    ],
 ];
