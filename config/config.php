@@ -93,5 +93,10 @@ return [
         // AI inference already uses, so research spending can never bypass the operating
         // budget by running outside that reservation.
         'cost_cents_per_query' => (float) $env('SEARCH_COST_CENTS_PER_QUERY', '0'),
+        // Loopback-only, for tests/agent.php and tests/e2e.php, which retrieve a search
+        // result's own page from a local fixture. Disables PageContentFetcher's SSRF
+        // protection entirely -- must never be true outside a test process; bin/console
+        // preflight fails outright if this is ever set in a real environment's configuration.
+        'allow_private_hosts' => $boolean('PAGE_FETCHER_ALLOW_PRIVATE_HOSTS', false),
     ],
 ];

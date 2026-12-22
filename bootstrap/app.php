@@ -124,7 +124,9 @@ $app->container()->bind(ShelfpressReconciliationService::class, static function 
 $app->container()->bind(StripeProductService::class, static function (Container $c): StripeProductService {
     return new StripeProductService($c->get(StripeGateway::class));
 });
-$app->container()->singleton(PageContentFetcher::class, new PageContentFetcher());
+$app->container()->bind(PageContentFetcher::class, static function () use ($config): PageContentFetcher {
+    return new PageContentFetcher($config['research']['allow_private_hosts']);
+});
 $app->container()->bind(CommercialResearchService::class, static function (Container $c) use ($config): CommercialResearchService {
     return new CommercialResearchService(
         $c->get(SearchProvider::class),

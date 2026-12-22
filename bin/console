@@ -521,6 +521,10 @@ $commands = [
             }
         }
 
+        if ($app->config('research.allow_private_hosts')) {
+            $failures[] = 'PAGE_FETCHER_ALLOW_PRIVATE_HOSTS is true: this disables SSRF protection on research page retrieval entirely and must only ever be set by a test process, never in real configuration.';
+        }
+
         if ($failures !== []) {
             fwrite(STDERR, "FAIL\n" . implode("\n", $failures) . "\n");
 
