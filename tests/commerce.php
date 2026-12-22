@@ -65,6 +65,7 @@ $app = require dirname(__DIR__) . '/bootstrap/app.php';
 require __DIR__ . '/support.php';
 refuseInProduction($app);
 $pdo = $app->container()->get(PDO::class);
+$ownerNotificationWatermark = ownerNotificationTaskWatermark($pdo);
 
 $failures = [];
 $check = static function (bool $condition, string $message) use (&$failures): void {
@@ -219,6 +220,7 @@ try {
     }
     $check($limited, 'checkout is rate-limited per remote address');
 } finally {
+    sweepOwnerNotificationTasksSince($pdo, $ownerNotificationWatermark);
     $cleanup();
 }
 

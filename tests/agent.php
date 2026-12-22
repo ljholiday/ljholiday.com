@@ -143,6 +143,7 @@ require __DIR__ . '/support.php';
 refuseInProduction($app);
 $pdo = $app->container()->get(PDO::class);
 acquireSharedTestLock($pdo);
+$ownerNotificationWatermark = ownerNotificationTaskWatermark($pdo);
 
 $failures = [];
 $check = static function (bool $condition, string $message) use (&$failures): void {
@@ -831,6 +832,7 @@ try {
     $resolved = $proposals->find((int) $uncertainProposal['id']);
     $check($resolved['status'] === 'failed' && abs((float) $resolved['cost_cents'] - 0.0123) < 0.0001, 'reconciling an uncertain proposal against the provider\'s own billing record settles its real cost');
 } finally {
+    sweepOwnerNotificationTasksSince($pdo, $ownerNotificationWatermark);
     $cleanup();
 }
 

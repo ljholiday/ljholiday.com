@@ -78,6 +78,7 @@ require __DIR__ . '/support.php';
 refuseInProduction($app);
 $pdo = $app->container()->get(PDO::class);
 acquireSharedTestLock($pdo);
+$ownerNotificationWatermark = ownerNotificationTaskWatermark($pdo);
 
 // The same handler set bin/console's queue:work registers, so the real recurring tasks
 // (orders.reconcile, email.ingest) run normally instead of failing with "no handler".
@@ -241,6 +242,7 @@ try {
     $pendingBefore = (int) $pdo->query("SELECT COUNT(*) FROM tasks WHERE task_type = 'email.ingest' AND status = 'pending'")->fetchColumn();
     $check($pendingBefore >= 1, 'the recurring ingest task keeps a pending successor');
 } finally {
+    sweepOwnerNotificationTasksSince($pdo, $ownerNotificationWatermark);
     $cleanup();
 }
 

@@ -27,6 +27,7 @@ require __DIR__ . '/support.php';
 refuseInProduction($app);
 $pdo = $app->container()->get(PDO::class);
 acquireSharedTestLock($pdo);
+$ownerNotificationWatermark = ownerNotificationTaskWatermark($pdo);
 
 $failures = [];
 $check = static function (bool $condition, string $message) use (&$failures): void {
@@ -173,6 +174,7 @@ try {
     $dispatcher->run();
     $check($myTasks('pending') === [], 'resuming drains the held discretionary task');
 } finally {
+    sweepOwnerNotificationTasksSince($pdo, $ownerNotificationWatermark);
     $cleanup();
 }
 

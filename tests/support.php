@@ -63,6 +63,33 @@ function acquireSharedTestLock(PDO $pdo): void
 }
 
 /**
+ * Required by every test that can cause ActivityLog::record() to enqueue an
+ * owner_notification.immediate task as a side effect of something else it is actually testing
+ * (an uncertain AI provider call, a task's final failure, an inbound-mail problem, a webhook
+ * failure) -- called immediately after the PDO connection is available, before anything else
+ * runs. Pair with sweepOwnerNotificationTasksSince() in that test's own cleanup/finally block.
+ *
+ * Without this, a test-created owner_notification.* task row (never claimed within the test
+ * itself, since none of these tests register that handler) sits pending in the shared tasks
+ * table indefinitely. OWNER_NOTIFICATION_EMAIL stays unconfigured in every environment a test
+ * can reach today, so an unclaimed row is harmless right now -- but if a developer later
+ * configures a real owner address in this same local database and then runs `queue:work`, any
+ * such leftover row would be claimed and a real email sent for an event that was never real.
+ * Sweeping every test-created row at the end of each test run, every time, is what actually
+ * closes that window, rather than merely documenting it as a known risk.
+ */
+function ownerNotificationTaskWatermark(PDO $pdo): int
+{
+    return (int) $pdo->query("SELECT COALESCE(MAX(id), 0) FROM tasks WHERE task_type LIKE 'owner_notification.%'")->fetchColumn();
+}
+
+/** Deletes every owner_notification.* task row created after $watermark, whatever triggered it, pending or already run. */
+function sweepOwnerNotificationTasksSince(PDO $pdo, int $watermark): void
+{
+    $pdo->prepare("DELETE FROM tasks WHERE task_type LIKE 'owner_notification.%' AND id > ?")->execute([$watermark]);
+}
+
+/**
  * Starts a real php -S instance serving the actual application, with the given env overrides
  * applied before bootstrap/app.php loads (through a tiny router wrapper, since this is a
  * separate process from the test script's own). Shared by every admin-dashboard test

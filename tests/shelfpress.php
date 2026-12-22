@@ -66,6 +66,7 @@ require __DIR__ . '/support.php';
 refuseInProduction($app);
 $pdo = $app->container()->get(PDO::class);
 acquireSharedTestLock($pdo);
+$ownerNotificationWatermark = ownerNotificationTaskWatermark($pdo);
 
 $failures = [];
 $check = static function (bool $condition, string $message) use (&$failures): void {
@@ -295,6 +296,7 @@ try {
     $check($ledger->totals()['expense_cents'] === $beforeOverall + 500000, 'the overall ledger does show the large Shelfpress refund');
     $check($ledger->totalsExcludingSource('shelfpress')['expense_cents'] === $beforeExcluding, 'the same refund is excluded from the figure the agent\'s $100 operating-capital ceiling checks against');
 } finally {
+    sweepOwnerNotificationTasksSince($pdo, $ownerNotificationWatermark);
     $cleanup();
 }
 
