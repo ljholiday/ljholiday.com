@@ -34,11 +34,22 @@ $slug = 'test-phase1-widget';
 $taskOkType = 'test.phase1.ok';
 $taskFailType = 'test.phase1.fail';
 
-$cleanup = static function () use ($pdo, $slug, $taskOkType, $taskFailType): void {
+// Captured before anything touches it, and restored exactly afterward -- this test must never
+// leave real suspension state changed regardless of what it was when the run started.
+$settingsForState = new OperationalSettings($pdo);
+$originalSuspended = $settingsForState->isSuspended();
+
+$cleanup = static function () use ($pdo, $slug, $taskOkType, $taskFailType, $settingsForState, $originalSuspended): void {
     $pdo->prepare('DELETE FROM ledger_entries WHERE external_reference LIKE ?')->execute(['test-phase1-%']);
     $pdo->prepare('DELETE FROM tasks WHERE task_type IN (?, ?)')->execute([$taskOkType, $taskFailType]);
     $pdo->prepare("DELETE FROM activity_log WHERE subject_type = 'task' AND summary LIKE ?")->execute(['%test.phase1%']);
     $pdo->prepare('DELETE FROM products WHERE slug = ?')->execute([$slug]);
+
+    if ($originalSuspended) {
+        $settingsForState->suspend();
+    } else {
+        $settingsForState->resume();
+    }
 };
 
 $cleanup();

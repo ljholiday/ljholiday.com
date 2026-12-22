@@ -9,6 +9,11 @@ if ($_SERVER['REQUEST_METHOD'] !== 'POST' || $_SERVER['REQUEST_URI'] !== '/v1/me
     exit;
 }
 
+$delayFile = $fixtureDir . '/delay_ms.txt';
+if (is_file($delayFile)) {
+    usleep((int) file_get_contents($delayFile) * 1000);
+}
+
 $statusFile = $fixtureDir . '/status.txt';
 http_response_code(is_file($statusFile) ? (int) file_get_contents($statusFile) : 200);
 

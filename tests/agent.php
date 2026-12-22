@@ -5,13 +5,23 @@ declare(strict_types=1);
 /**
  * Exercises Phase 4's reasoning/execution split against the real ljholiday database and a
  * loopback fixture standing in for the Anthropic Messages API (no network access, no real AI
- * credential). Covers: suspension and the daily spending ceiling both blocking a call before
- * it happens, a "note" action, a "reply" action that reuses Phase 3's outbound pipeline, a
- * malformed provider reply, an unknown action type, and a reply payload that fails validation.
+ * credential). Every mutation of shared operational state (suspension, the two budget
+ * ceilings) is captured before the test runs and restored exactly afterward; every delete is
+ * scoped to rows this test itself created, never a blanket category/table sweep, so running
+ * this suite can never erase real activity history, a real budget setting or real suspension
+ * state.
+ *
+ * Covers: the fixed action set (note, reply, outreach, objective/opportunity/product actions),
+ * atomic budget reservation under concurrency, fractional-cent cost accounting, fail-closed
+ * provider pricing, a reply/outreach bound to its authorized recipient regardless of what the
+ * model proposes, the discretionary/fulfillment correspondence split with suspension and
+ * suppression revalidated at send time, and the scheduled (not just CLI-driven) reasoning task.
  */
 
 $fixtureDir = sys_get_temp_dir() . '/ljholiday-agent-test-' . bin2hex(random_bytes(8));
 mkdir($fixtureDir);
+$spoolDir = sys_get_temp_dir() . '/ljholiday-agent-mail-' . bin2hex(random_bytes(8));
+mkdir($spoolDir);
 
 $port = null;
 for ($attempt = 0; $attempt < 20 && $port === null; $attempt++) {
@@ -49,17 +59,25 @@ $_ENV['AI_API_BASE'] = "http://127.0.0.1:{$port}";
 $_ENV['AI_MODEL'] = 'claude-test-fixture';
 $_ENV['AI_INPUT_PRICE_CENTS_PER_1K'] = '1';
 $_ENV['AI_OUTPUT_PRICE_CENTS_PER_1K'] = '2';
-// A "reply" action composes through OutboundMessageService; this only needs the message
-// queued, never actually delivered, so no mail transport is configured here.
+// A "reply"/"outreach" action composes through OutboundMessageService; sending itself is
+// exercised separately below via a local spool fixture, so delivery is real but never leaves the box.
 $_ENV['OUTBOUND_MAIL_ENABLED'] = 'true';
+$_ENV['MAIL_SPOOL'] = $spoolDir;
 
 use LjHoliday\App\Agent\AgentProposalRepository;
 use LjHoliday\App\Agent\AgentService;
+use LjHoliday\App\Agent\AnthropicProvider;
+use LjHoliday\App\Agent\ObjectiveRepository;
+use LjHoliday\App\Agent\OpportunityRepository;
 use LjHoliday\App\Business\ActivityLog;
 use LjHoliday\App\Business\OperationalSettings;
 use LjHoliday\App\Communications\ContactRepository;
 use LjHoliday\App\Communications\ConversationRepository;
 use LjHoliday\App\Communications\MessageRepository;
+use LjHoliday\App\Communications\SuppressionRepository;
+use LjHoliday\App\Tasks\Handlers\AgentReasoningHandler;
+use LjHoliday\App\Tasks\Handlers\SendOutboundMailHandler;
+use LjHoliday\App\Tasks\TaskQueue;
 
 $app = require dirname(__DIR__) . '/bootstrap/app.php';
 $pdo = $app->container()->get(PDO::class);
@@ -73,10 +91,13 @@ $check = static function (bool $condition, string $message) use (&$failures): vo
 
 $taskType = 'test.agent.respond';
 $respondentEmail = 'agent-reply@test-phase4.example';
+$otherEmail = 'agent-unauthorized@test-phase4.example';
+$leadEmail = 'agent-lead@test-phase4.example';
 
 $respond = static function (array $response, int $status = 200) use ($fixtureDir): void {
     file_put_contents($fixtureDir . '/response.json', json_encode($response, JSON_THROW_ON_ERROR));
     file_put_contents($fixtureDir . '/status.txt', (string) $status);
+    @unlink($fixtureDir . '/delay_ms.txt');
 };
 $anthropicResponse = static function (array $proposal, int $inputTokens = 100, int $outputTokens = 50): array {
     return [
@@ -86,13 +107,23 @@ $anthropicResponse = static function (array $proposal, int $inputTokens = 100, i
     ];
 };
 
-$cleanupData = static function () use ($pdo, $taskType, $respondentEmail): void {
-    $pdo->prepare('DELETE FROM agent_proposals WHERE task_type = ?')->execute([$taskType]);
-    $pdo->prepare("DELETE FROM activity_log WHERE category = 'agent'")->execute();
-    $pdo->prepare("DELETE FROM operational_settings WHERE setting_key = 'ai_daily_budget_cents'")->execute();
+// --- Test isolation: capture real operational state before touching any of it ---
+$settings = $app->container()->get(OperationalSettings::class);
+$originalSuspended = $settings->isSuspended();
+$originalDailyBudget = $settings->get('ai_daily_budget_cents', '0');
+$originalTotalCapital = $settings->get('total_operating_capital_cents', '0');
 
-    $contactIds = $pdo->prepare('SELECT id FROM contacts WHERE email = ?');
-    $contactIds->execute([$respondentEmail]);
+$cleanupData = static function () use ($pdo, $taskType, $respondentEmail, $otherEmail, $leadEmail): void {
+    $pdo->prepare('DELETE FROM agent_proposals WHERE task_type = ?')->execute([$taskType]);
+    $pdo->prepare('DELETE FROM suppressions WHERE email = ?')->execute([$leadEmail]);
+    $pdo->prepare("DELETE FROM activity_log WHERE category = 'agent' AND summary IN (?, ?, ?)")->execute([
+        'Nothing needs a response yet.', 'Should never run.', 'Scheduled step.',
+    ]);
+    $pdo->prepare("DELETE FROM opportunities WHERE description LIKE 'test-phase4-objective%' OR objective_id IN (SELECT id FROM objectives WHERE description LIKE 'test-phase4-objective%')")->execute();
+    $pdo->prepare("DELETE FROM objectives WHERE description LIKE 'test-phase4-objective%'")->execute();
+
+    $contactIds = $pdo->prepare('SELECT id FROM contacts WHERE email IN (?, ?, ?)');
+    $contactIds->execute([$respondentEmail, $otherEmail, $leadEmail]);
     $ids = $contactIds->fetchAll(PDO::FETCH_COLUMN);
     if ($ids !== []) {
         $placeholders = implode(',', array_fill(0, count($ids), '?'));
@@ -101,14 +132,29 @@ $cleanupData = static function () use ($pdo, $taskType, $respondentEmail): void 
         $pdo->prepare("DELETE FROM contacts WHERE id IN ({$placeholders})")->execute($ids);
     }
 };
-$cleanup = static function () use ($cleanupData, $fixtureDir, $fixtureProcess): void {
+$cleanup = static function () use (
+    $cleanupData, $fixtureDir, $spoolDir, $fixtureProcess, $settings,
+    $originalSuspended, $originalDailyBudget, $originalTotalCapital,
+): void {
     $cleanupData();
+
+    // Restore exactly what was there before, never a hardcoded default.
+    if ($originalSuspended) {
+        $settings->suspend();
+    } else {
+        $settings->resume();
+    }
+    $settings->set('ai_daily_budget_cents', (string) $originalDailyBudget);
+    $settings->set('total_operating_capital_cents', (string) $originalTotalCapital);
+
     if (is_resource($fixtureProcess)) {
         proc_terminate($fixtureProcess);
         proc_close($fixtureProcess);
     }
     array_map('unlink', glob($fixtureDir . '/*') ?: []);
     @rmdir($fixtureDir);
+    array_map('unlink', glob($spoolDir . '/*') ?: []);
+    @rmdir($spoolDir);
 };
 
 $cleanupData();
@@ -116,12 +162,12 @@ $cleanupData();
 try {
     $agent = $app->container()->get(AgentService::class);
     $proposals = $app->container()->get(AgentProposalRepository::class);
-    $settings = $app->container()->get(OperationalSettings::class);
     $activity = $app->container()->get(ActivityLog::class);
     $settings->resume();
     $settings->set('ai_daily_budget_cents', '0');
+    $settings->set('total_operating_capital_cents', '10000');
 
-    // --- Safe by default: no budget means no provider call is ever attempted ---
+    // --- 1. Safe by default: no budget means no provider call is ever attempted ---
     $blockedByBudget = false;
     try {
         $agent->act($taskType, 'Say hello.', []);
@@ -134,7 +180,7 @@ try {
 
     $settings->set('ai_daily_budget_cents', '1000');
 
-    // --- Suspension also blocks acting, before any provider call ---
+    // --- 2. Suspension also blocks acting, before any provider call ---
     $settings->suspend();
     $blockedBySuspension = false;
     try {
@@ -145,51 +191,133 @@ try {
     $check($blockedBySuspension, 'suspension refuses to act before calling the provider');
     $settings->resume();
 
-    // --- A "note" action is always allowed: it only records a rationale ---
+    // --- 3. A "note" action is always allowed: it only records a rationale ---
     $respond($anthropicResponse(['action_type' => 'note', 'action_payload' => ['summary' => 'Nothing needs a response yet.'], 'rationale' => 'No open question.'], inputTokens: 1000, outputTokens: 500));
     $result = $agent->act($taskType, 'Review this.', ['queue' => 'empty']);
     $check($result['status'] === 'executed', 'a note action is executed');
-    $check((int) $result['cost_cents'] === 2, 'cost is computed from reported token usage and configured pricing');
+    $check(abs((float) $result['cost_cents'] - 2.0) < 0.0001, 'cost is computed from reported token usage and configured pricing');
     $noted = array_filter($activity->recent(10), static fn (array $e) => $e['category'] === 'agent' && str_contains($e['summary'], 'Nothing needs a response'));
     $check($noted !== [], 'a note action is recorded in the activity log');
 
-    // --- A "reply" action composes a real outbound message through Phase 3's pipeline ---
+    // --- 4. Finding: fractional-cent cost survives instead of rounding to zero ---
+    $respond($anthropicResponse(['action_type' => 'note', 'action_payload' => ['summary' => 'Fractional cost check.'], 'rationale' => 'n/a'], inputTokens: 40, outputTokens: 10));
+    $before = $proposals->costTodayCents();
+    $result = $agent->act($taskType, 'Review this.', []);
+    $expectedFraction = round(40 / 1000 * 1 + 10 / 1000 * 2, 4); // 0.06 cents
+    $check(abs((float) $result['cost_cents'] - $expectedFraction) < 0.0001, 'a sub-cent cost is preserved, not rounded to zero');
+    $check(abs(($proposals->costTodayCents() - $before) - $expectedFraction) < 0.0001, "today's committed cost reflects the fractional charge");
+    $pdo->prepare('DELETE FROM activity_log WHERE category = ? AND summary = ?')->execute(['agent', 'Fractional cost check.']);
+
+    // --- 5. Finding: a rejected proposal still carries whatever real cost the call incurred ---
+    $respond($anthropicResponse(['action_type' => 'delete_everything', 'action_payload' => [], 'rationale' => 'n/a'], inputTokens: 100, outputTokens: 50));
+    $beforeRejectedCost = $proposals->costTodayCents();
+    $result = $agent->act($taskType, 'Draft a reply.', []);
+    $check($result['status'] === 'rejected', 'an action type outside the fixed set is rejected');
+    $check((float) $result['cost_cents'] > 0, 'a rejected action still shows the real cost of the call that produced it');
+    $check(($proposals->costTodayCents() - $beforeRejectedCost) > 0, 'a rejected proposal\'s real cost still counts toward the budget -- it is not a refund');
+
+    // --- 6. Finding: fail closed when pricing is not configured, before any HTTP call ---
+    $unpriced = new AnthropicProvider([
+        'ai_api_key' => 'sk-ant-fixture', 'ai_api_base' => "http://127.0.0.1:{$port}",
+        'ai_model' => 'claude-test-fixture', 'ai_max_tokens' => 128,
+        'ai_input_price_cents_per_1k' => 0.0, 'ai_output_price_cents_per_1k' => 2.0,
+    ]);
+    $failedClosed = false;
+    try {
+        $unpriced->estimateMaxCostCents(100);
+    } catch (RuntimeException) {
+        $failedClosed = true;
+    }
+    $check($failedClosed, 'zero input pricing refuses to estimate a cost rather than treating the call as free');
+    $failedClosed = false;
+    try {
+        $unpriced->propose('x', 'y', []);
+    } catch (RuntimeException) {
+        $failedClosed = true;
+    }
+    $check($failedClosed, 'zero input pricing refuses to make a paid call at all');
+
+    // --- 7. Finding: a reply is bound to the authorized conversation, never one the model names ---
     $contacts = $app->container()->get(ContactRepository::class);
     $conversations = $app->container()->get(ConversationRepository::class);
-    $messages = $app->container()->get(MessageRepository::class);
 
     $contact = $contacts->findOrCreate($respondentEmail);
     $conversation = $conversations->findOrCreate('support', (int) $contact['id'], 'Help with my order', 'test:agent-reply-thread');
+    $otherContact = $contacts->findOrCreate($otherEmail);
+    $otherConversation = $conversations->findOrCreate('support', (int) $otherContact['id'], 'Unrelated', 'test:agent-other-thread');
 
     $respond($anthropicResponse([
         'action_type' => 'reply',
-        'action_payload' => ['conversation_id' => (int) $conversation['id'], 'body' => 'Happy to help with your order.'],
+        // The model tries to redirect the reply to someone else's conversation; it must be ignored.
+        'action_payload' => ['conversation_id' => (int) $otherConversation['id'], 'body' => 'Happy to help with your order.'],
         'rationale' => 'Customer asked a simple question.',
     ]));
-    $result = $agent->act($taskType, 'Draft a reply.', ['conversation_id' => $conversation['id']]);
+    $result = $agent->act($taskType, 'Draft a reply.', ['conversation_id' => (int) $conversation['id']]);
     $check($result['status'] === 'executed', 'a reply action is executed');
 
     $sentReply = $pdo->prepare("SELECT * FROM messages WHERE conversation_id = ? AND direction = 'outbound'");
     $sentReply->execute([$conversation['id']]);
     $replyRow = $sentReply->fetch();
-    $check($replyRow !== false && $replyRow['body_text'] === 'Happy to help with your order.', 'the reply action queues the exact composed message');
+    $check($replyRow !== false && $replyRow['body_text'] === 'Happy to help with your order.', 'the reply lands on the authorized conversation with the model\'s drafted body');
+    $check($replyRow !== false && $replyRow['category'] === 'fulfillment', 'a reply to an existing conversation is fulfillment, not discretionary');
 
-    // --- A reply naming a conversation that does not exist is rejected, not executed ---
+    $sentToOther = $pdo->prepare("SELECT * FROM messages WHERE conversation_id = ? AND direction = 'outbound'");
+    $sentToOther->execute([$otherConversation['id']]);
+    $check($sentToOther->fetch() === false, 'the model naming a different conversation_id never redirects the reply there');
+
+    // --- 8. A reply with no authorized conversation_id in context is rejected outright ---
     $respond($anthropicResponse([
         'action_type' => 'reply',
-        'action_payload' => ['conversation_id' => 999999999, 'body' => 'Hello.'],
-        'rationale' => 'Bad reference.',
+        'action_payload' => ['conversation_id' => (int) $conversation['id'], 'body' => 'Hello.'],
+        'rationale' => 'n/a',
     ]));
     $result = $agent->act($taskType, 'Draft a reply.', []);
-    $check($result['status'] === 'rejected', 'a reply to a nonexistent conversation is rejected, not executed');
+    $check($result['status'] === 'rejected', 'a reply with no authorized conversation_id in context is rejected even if the model supplies one');
 
-    // --- An unknown action type is rejected ---
+    // --- 9. Outreach is bound to its authorized recipient too, and is discretionary not fulfillment ---
+    $respond($anthropicResponse([
+        'action_type' => 'outreach',
+        'action_payload' => ['subject' => 'A product you might like', 'body' => 'Thought you would want to know.'],
+        'rationale' => 'Prospecting a lead.',
+    ]));
+    $result = $agent->act($taskType, 'Reach out to this lead.', ['identity' => 'sales', 'to_email' => $leadEmail]);
+    $check($result['status'] === 'executed', 'an outreach action is executed');
+    $leadContact = $contacts->findOrCreate($leadEmail);
+    $outreachMessage = $pdo->prepare("SELECT m.* FROM messages m JOIN conversations c ON c.id = m.conversation_id WHERE c.contact_id = ? AND m.direction = 'outbound'");
+    $outreachMessage->execute([$leadContact['id']]);
+    $outreachRow = $outreachMessage->fetch();
+    $check($outreachRow !== false && $outreachRow['category'] === 'discretionary', 'agent-initiated outreach is discretionary correspondence, so suspension can hold it');
+
+    // --- 10. Suspension held before claim already stops a discretionary send; revalidate at send time as a backstop ---
+    $messages = $app->container()->get(MessageRepository::class);
+    $sendHandler = $app->container()->get(SendOutboundMailHandler::class);
+    $settings->suspend();
+    $heldForSuspension = false;
+    try {
+        $sendHandler->handle(['message_id' => (int) $outreachRow['id']]);
+    } catch (RuntimeException) {
+        $heldForSuspension = true;
+    }
+    $settings->resume();
+    $check($heldForSuspension, 'sending a discretionary message while suspended is revalidated and held at send time');
+    $stillQueued = $messages->find((int) $outreachRow['id']);
+    $check($stillQueued['status'] === 'queued', 'a message held for suspension is left queued for retry, not marked failed');
+
+    // --- 11. Finding: suppression is revalidated immediately before sending, not only at compose time ---
+    $suppressions = $app->container()->get(SuppressionRepository::class);
+    $suppressions->suppress($leadEmail, 'test-phase4 unsubscribed after the message was already queued');
+    $sendHandler->handle(['message_id' => (int) $outreachRow['id']]);
+    $skipped = $messages->find((int) $outreachRow['id']);
+    $check($skipped['status'] === 'failed', 'a recipient suppressed after composing is never sent, even though compose-time allowed it');
+    $suppressions->remove($leadEmail);
+
+    // --- 12. Finding: an unauthorized action type is still rejected ---
     $respond($anthropicResponse(['action_type' => 'delete_everything', 'action_payload' => [], 'rationale' => 'n/a']));
     $result = $agent->act($taskType, 'Draft a reply.', []);
     $check($result['status'] === 'rejected', 'an action type outside the fixed set is rejected');
 
-    // --- A malformed provider reply never becomes a trusted action ---
-    $respond(['model' => 'claude-test-fixture', 'content' => [['type' => 'text', 'text' => 'not json at all']], 'usage' => ['input_tokens' => 1, 'output_tokens' => 1]]);
+    // --- 13. A malformed provider reply never becomes a trusted action, but its real cost is still settled ---
+    $respond(['model' => 'claude-test-fixture', 'content' => [['type' => 'text', 'text' => 'not json at all']], 'usage' => ['input_tokens' => 10, 'output_tokens' => 5]]);
     $threw = false;
     try {
         $agent->act($taskType, 'Draft a reply.', []);
@@ -199,8 +327,48 @@ try {
     $check($threw, 'a non-JSON provider reply fails rather than being trusted');
     $failedProposal = current(array_filter($proposals->recent(10), static fn (array $p) => $p['task_type'] === $taskType && $p['status'] === 'failed'));
     $check($failedProposal !== false, 'a failed provider call is recorded as failed, not silently dropped');
+    $check((float) $failedProposal['cost_cents'] > 0, 'a malformed reply\'s real reported usage is still charged, since Anthropic still billed it');
 
-    // --- The spending ceiling, once reached, blocks further acting ---
+    // --- 14. Finding: two concurrent calls can never together overspend the reservation ceiling ---
+    $provider = $app->container()->get(AnthropicProvider::class);
+    $estimate = $provider->estimateMaxCostCents(strlen('Draft a reply.') + strlen('[]'));
+    // Headroom is on top of whatever today's budget has already committed from the steps above.
+    $settings->set('ai_daily_budget_cents', (string) ($proposals->costTodayCents() + $estimate * 1.5));
+    // Give the total-capital ceiling ample headroom so only the daily budget above is binding here.
+    $settings->set('total_operating_capital_cents', (string) ($proposals->costAllTimeCents() + $estimate * 1000));
+    $respond($anthropicResponse(['action_type' => 'note', 'action_payload' => ['summary' => 'Scheduled step.'], 'rationale' => 'n/a']), );
+    file_put_contents($fixtureDir . '/delay_ms.txt', '400'); // hold the HTTP response open so both reservations overlap
+
+    $launch = static function () use ($port): array {
+        $process = proc_open(
+            [PHP_BINARY, dirname(__DIR__) . '/bin/console', 'agent:act', 'test.agent.respond', 'Draft a reply.', '[]'],
+            [1 => ['pipe', 'w'], 2 => ['pipe', 'w']],
+            $pipes,
+            dirname(__DIR__),
+            $_ENV,
+        );
+
+        return [$process, $pipes];
+    };
+    [$processA, $pipesA] = $launch();
+    usleep(150_000); // let the first reservation land before the second is attempted
+    [$processB, $pipesB] = $launch();
+
+    stream_get_contents($pipesA[1]);
+    stream_get_contents($pipesA[2]);
+    stream_get_contents($pipesB[1]);
+    stream_get_contents($pipesB[2]);
+    fclose($pipesA[1]);
+    fclose($pipesA[2]);
+    fclose($pipesB[1]);
+    fclose($pipesB[2]);
+    $exitA = proc_close($processA);
+    $exitB = proc_close($processB);
+    @unlink($fixtureDir . '/delay_ms.txt');
+
+    $check(($exitA === 0) !== ($exitB === 0), 'exactly one of two concurrent calls against a one-reservation budget succeeds');
+
+    // --- 15. The spending ceiling, once reached, blocks further acting ---
     $settings->set('ai_daily_budget_cents', (string) $proposals->costTodayCents());
     $blockedAfterSpend = false;
     try {
@@ -210,6 +378,49 @@ try {
         $blockedAfterSpend = true;
     }
     $check($blockedAfterSpend, 'reaching the daily spending ceiling blocks further acting');
+
+    // --- 16. The total operating-capital ceiling, not just the daily one, also blocks acting ---
+    $settings->set('ai_daily_budget_cents', '100000');
+    $settings->set('total_operating_capital_cents', (string) $proposals->costAllTimeCents());
+    $blockedByTotalCapital = false;
+    try {
+        $respond($anthropicResponse(['action_type' => 'note', 'action_payload' => ['summary' => 'Should never run.'], 'rationale' => 'n/a']));
+        $agent->act($taskType, 'Draft a reply.', []);
+    } catch (DomainException) {
+        $blockedByTotalCapital = true;
+    }
+    $check($blockedByTotalCapital, 'reaching the total authorized operating capital blocks acting even with daily budget to spare');
+    $settings->set('total_operating_capital_cents', '10000');
+    $settings->set('ai_daily_budget_cents', '100000');
+
+    // --- 17. Finding: scheduled reasoning through the task dispatcher, not just manual CLI ---
+    $objectives = $app->container()->get(ObjectiveRepository::class);
+    $opportunities = $app->container()->get(OpportunityRepository::class);
+    $queue = $app->container()->get(TaskQueue::class);
+    $reasoner = $app->container()->get(AgentReasoningHandler::class);
+
+    $objectiveId = $objectives->create('test-phase4-objective: grow a small digital product line', 1);
+    $respond($anthropicResponse([
+        'action_type' => 'propose_opportunity',
+        'action_payload' => ['objective_id' => $objectiveId, 'description' => 'test-phase4-objective opportunity candidate'],
+        'rationale' => 'Nothing proposed yet.',
+    ]));
+    $tasksBefore = (int) $pdo->query("SELECT COUNT(*) FROM tasks WHERE task_type = 'agent.reason'")->fetchColumn();
+    $reasoner->handle([]);
+    $tasksAfter = (int) $pdo->query("SELECT COUNT(*) FROM tasks WHERE task_type = 'agent.reason'")->fetchColumn();
+    $check($tasksAfter > $tasksBefore, 'scheduled reasoning re-enqueues its own next run, same as the other recurring tasks');
+
+    $createdOpportunity = $opportunities->allForObjective($objectiveId);
+    $check($createdOpportunity !== [] && str_contains($createdOpportunity[0]['description'], 'test-phase4-objective'), 'scheduled reasoning took a real bounded step on a due objective without any CLI invocation');
+
+    $objectiveRow = $objectives->find($objectiveId);
+    $check($objectiveRow['last_reasoned_at'] !== null, 'a reasoned-about objective records when it was last reasoned about, for the cooldown');
+
+    $opportunities->evaluate($createdOpportunity[0]['id'], 80, 'test', 'approved');
+    $countBefore = count($proposals->recent(50));
+    $reasoner->handle([]); // immediately again: the cooldown should skip this objective
+    $countAfter = count($proposals->recent(50));
+    $check($countAfter === $countBefore, 'an objective reasoned about within the cooldown window is skipped on the next scheduled run');
 } finally {
     $cleanup();
 }
