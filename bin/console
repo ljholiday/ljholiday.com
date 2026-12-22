@@ -12,6 +12,7 @@ use LjHoliday\App\Agent\ObjectiveRepository;
 use LjHoliday\App\Agent\OpportunityRepository;
 use LjHoliday\App\Agent\ProspectRepository;
 use LjHoliday\App\Business\ActivityLog;
+use LjHoliday\App\Business\AdministrativeExpenseRepository;
 use LjHoliday\App\Business\LedgerRepository;
 use LjHoliday\App\Business\OperationalSettings;
 use LjHoliday\App\Business\ProductRepository;
@@ -259,15 +260,25 @@ $commands = [
         $settings = $app->container()->get(OperationalSettings::class);
         $proposals = $app->container()->get(AgentProposalRepository::class);
         $ledger = $app->container()->get(LedgerRepository::class);
+        $administrativeExpenses = $app->container()->get(AdministrativeExpenseRepository::class);
 
         $dailyBudget = (float) $settings->get('ai_daily_budget_cents', '0');
         $totalCapital = (float) $settings->get('total_operating_capital_cents', '0');
         $spentToday = $proposals->costTodayCents();
-        $spentTotal = $proposals->costAllTimeCents() + (float) $ledger->totalsExcludingSource('shelfpress')['expense_cents'];
+        $administrativeSummary = $administrativeExpenses->summary();
+        $spentTotal = $proposals->costAllTimeCents()
+            + (float) $ledger->totalsExcludingSource('shelfpress')['expense_cents']
+            + $administrativeSummary['total_cents'];
 
         printf("Suspended: %s\n", $settings->isSuspended() ? 'yes' : 'no');
         printf("AI budget today: %.4f / %.4f cents\n", $spentToday, $dailyBudget);
         printf("Total operating capital used: %.4f / %.4f cents\n", $spentTotal, $totalCapital);
+        printf(
+            "  of which administrative/diagnostic provider calls: %.4f cents (%d estimated, %d confirmed)\n",
+            $administrativeSummary['total_cents'],
+            $administrativeSummary['estimated_count'],
+            $administrativeSummary['confirmed_count'],
+        );
 
         echo "\nObjectives:\n";
         foreach ($app->container()->get(ObjectiveRepository::class)->all() as $objective) {
@@ -334,6 +345,113 @@ $commands = [
         }
         $app->container()->get(AgentProposalRepository::class)->resolveUncertain((int) $id, (float) $costCents);
         echo "Reconciled proposal #{$id} at {$costCents} cents.\n";
+
+        return 0;
+    },
+
+    // A single real, minimal, owner-initiated call against one reasoning tier's resolved
+    // provider -- for verifying authentication, model availability, response parsing and
+    // token accounting against the live provider, never for acting on a task. The call is
+    // never executed (propose() has no capability to execute anything) and its real cost is
+    // always recorded in administrative_expenses, estimated before the call and confirmed
+    // with the provider's own reported usage after it, so it counts toward
+    // total_operating_capital_cents exactly once.
+    'model:diagnostic' => static function (array $args) use ($app): int {
+        [$tierArg, $maxCostCentsArg, $prompt] = $args + [null, null, null];
+        if ($tierArg === null || $maxCostCentsArg === null || $prompt === null) {
+            fwrite(STDERR, "Usage: model:diagnostic TIER MAX_COST_CENTS PROMPT\n");
+            fwrite(STDERR, "  TIER is one of: " . implode(', ', array_map(static fn (ModelTier $t) => $t->value, ModelTier::cases())) . "\n");
+
+            return 64;
+        }
+
+        $tier = ModelTier::tryFrom($tierArg);
+        if ($tier === null) {
+            fwrite(STDERR, "Unknown tier: {$tierArg}\n");
+
+            return 64;
+        }
+
+        $maxCostCents = (float) $maxCostCentsArg;
+        $provider = $app->container()->get(ModelRouter::class)->clientFor($tier);
+        $administrativeExpenses = $app->container()->get(AdministrativeExpenseRepository::class);
+
+        $estimatedMaxCostCents = $provider->estimateMaxCostCents($prompt, []);
+        printf("resolved provider: %s\n", $provider->name());
+        printf("worst-case estimate: %.4f cents\n", $estimatedMaxCostCents);
+
+        if ($estimatedMaxCostCents > $maxCostCents) {
+            fwrite(STDERR, sprintf(
+                "Refusing: worst-case estimate (%.4f cents) exceeds the %.4f cent cap.\n",
+                $estimatedMaxCostCents,
+                $maxCostCents,
+            ));
+
+            return 1;
+        }
+
+        $expenseId = $administrativeExpenses->recordEstimated($provider->name(), null, "model:diagnostic tier={$tier->value}: {$prompt}", $estimatedMaxCostCents);
+
+        try {
+            $proposal = $provider->propose('administrative.diagnostic', $prompt, []);
+        } catch (\LjHoliday\App\Agent\AiProviderException $error) {
+            // A real response came back but it failed parsing: the provider still billed for
+            // it, and that incurred cost is known, so confirm with it rather than leaving the
+            // row at its worst-case estimate.
+            $administrativeExpenses->confirm($expenseId, $error->incurredCostCents);
+            fwrite(STDERR, "FAIL: {$error->getMessage()} (recorded as administrative expense #{$expenseId} at {$error->incurredCostCents} cents)\n");
+
+            return 1;
+        } catch (\Throwable $error) {
+            // No response reached us at all (including AiProviderUncertainException): billing
+            // is genuinely unknown, not zero. Leave the row exactly as recordEstimated() set
+            // it -- still unconfirmed, still counting at its worst case -- until this is
+            // reconciled against the provider's own billing record.
+            fwrite(STDERR, "FAIL: {$error->getMessage()} (administrative expense #{$expenseId} left unconfirmed pending reconciliation)\n");
+
+            return 1;
+        }
+
+        $administrativeExpenses->confirm($expenseId, $proposal['cost_cents'], $proposal['prompt_tokens'], $proposal['completion_tokens']);
+
+        echo "\nok   authentication succeeded\n";
+        printf("ok   model responded: %s\n", $proposal['model']);
+        printf("ok   response parsed as a valid proposal (action_type=%s)\n", $proposal['action_type']);
+        printf("\nprompt_tokens: %d\n", $proposal['prompt_tokens']);
+        printf("completion_tokens: %d\n", $proposal['completion_tokens']);
+        printf("actual cost: %.4f cents (recorded as administrative expense #%d)\n", $proposal['cost_cents'], $expenseId);
+        echo "\nProposed action payload (not executed): " . json_encode($proposal['action_payload'], JSON_THROW_ON_ERROR) . "\n";
+
+        return 0;
+    },
+
+    // Reconciles a billable provider call that already happened and was not recorded through
+    // model:diagnostic -- its real cost is already known in full, so it is recorded directly
+    // as confirmed. Never for an agent task's own proposal (that belongs in agent_proposals,
+    // settled through AgentService) and never a guess: only a call that genuinely happened,
+    // at its real, already-known cost.
+    'administrative:record' => static function (array $args) use ($app): int {
+        [$provider, $model, $costCentsArg, $description] = $args + [null, null, null, null];
+        if ($provider === null || $model === null || $costCentsArg === null || $description === null) {
+            fwrite(STDERR, "Usage: administrative:record PROVIDER MODEL_OR_- COST_CENTS DESCRIPTION [PROMPT_TOKENS] [COMPLETION_TOKENS]\n");
+
+            return 64;
+        }
+        $promptTokens = (int) ($args[4] ?? 0);
+        $completionTokens = (int) ($args[5] ?? 0);
+
+        $administrativeExpenses = $app->container()->get(AdministrativeExpenseRepository::class);
+        $id = $administrativeExpenses->recordConfirmed(
+            $provider,
+            $model === '-' ? null : $model,
+            $description,
+            (float) $costCentsArg,
+            $promptTokens,
+            $completionTokens,
+        );
+
+        printf("Recorded administrative expense #%d at %.4f cents.\n", $id, (float) $costCentsArg);
+        printf("Total administrative expenses now: %.4f cents.\n", $administrativeExpenses->totalCents());
 
         return 0;
     },
@@ -488,7 +606,7 @@ $commands = [
 
         try {
             $pdo = $app->container()->get(PDO::class);
-            foreach (['products', 'ledger_entries', 'tasks', 'activity_log', 'operational_settings', 'orders', 'order_reversals', 'checkout_rate_limits', 'contacts', 'conversations', 'messages', 'suppressions', 'agent_proposals', 'objectives', 'opportunities', 'research_evidence', 'prospects'] as $table) {
+            foreach (['products', 'ledger_entries', 'tasks', 'activity_log', 'operational_settings', 'orders', 'order_reversals', 'checkout_rate_limits', 'contacts', 'conversations', 'messages', 'suppressions', 'agent_proposals', 'objectives', 'opportunities', 'research_evidence', 'prospects', 'administrative_expenses'] as $table) {
                 $pdo->query("SELECT 1 FROM {$table} LIMIT 0");
             }
         } catch (Throwable $error) {

@@ -6,6 +6,7 @@ namespace LjHoliday\App\Agent;
 
 use DomainException;
 use LjHoliday\App\Business\ActivityLog;
+use LjHoliday\App\Business\AdministrativeExpenseRepository;
 use LjHoliday\App\Business\LedgerRepository;
 use LjHoliday\App\Business\OperationalSettings;
 use Throwable;
@@ -32,6 +33,7 @@ final class AgentService
         private readonly OperationalSettings $settings,
         private readonly ActivityLog $activity,
         private readonly LedgerRepository $ledger,
+        private readonly AdministrativeExpenseRepository $administrativeExpenses,
     ) {
     }
 
@@ -57,6 +59,10 @@ final class AgentService
         $dailyBudgetCents = (float) $this->settings->get('ai_daily_budget_cents', '0');
         $totalCapitalCents = (float) $this->settings->get('total_operating_capital_cents', '0');
         $ledgerExpenseCents = (float) $this->ledger->totalsExcludingSource('shelfpress')['expense_cents'];
+        // Administrative/diagnostic provider calls (bin/console model:diagnostic,
+        // administrative:record) are real spend against this same ceiling, even though they
+        // never create an agent_proposals row of their own.
+        $administrativeCostCents = $this->administrativeExpenses->totalCents();
 
         $proposalId = $this->proposals->reserve(
             $taskType,
@@ -65,7 +71,7 @@ final class AgentService
             $estimatedMaxCostCents,
             $dailyBudgetCents,
             $totalCapitalCents,
-            $ledgerExpenseCents,
+            $ledgerExpenseCents + $administrativeCostCents,
         );
 
         try {

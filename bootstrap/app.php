@@ -17,6 +17,7 @@ use LjHoliday\App\Agent\ProspectRepository;
 use LjHoliday\App\Agent\ResearchEvidenceRepository;
 use LjHoliday\App\Agent\SearchProvider;
 use LjHoliday\App\Business\ActivityLog;
+use LjHoliday\App\Business\AdministrativeExpenseRepository;
 use LjHoliday\App\Business\LedgerRepository;
 use LjHoliday\App\Business\OperationalSettings;
 use LjHoliday\App\Business\ProductRepository;
@@ -117,6 +118,7 @@ $app->container()->bind(AgentService::class, static function (Container $c): Age
         $c->get(OperationalSettings::class),
         $c->get(ActivityLog::class),
         $c->get(LedgerRepository::class),
+        $c->get(AdministrativeExpenseRepository::class),
     );
 });
 $app->container()->bind(ShelfpressReconciliationService::class, static function (Container $c): ShelfpressReconciliationService {
@@ -136,6 +138,7 @@ $app->container()->bind(CommercialResearchService::class, static function (Conta
         $c->get(AgentProposalRepository::class),
         $c->get(OperationalSettings::class),
         $c->get(LedgerRepository::class),
+        $c->get(AdministrativeExpenseRepository::class),
         $config['research']['cost_cents_per_query'],
     );
 });

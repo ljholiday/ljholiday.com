@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace LjHoliday\App\Agent;
 
 use DomainException;
+use LjHoliday\App\Business\AdministrativeExpenseRepository;
 use LjHoliday\App\Business\LedgerRepository;
 use LjHoliday\App\Business\OperationalSettings;
 use Throwable;
@@ -31,6 +32,7 @@ final class CommercialResearchService
         private readonly AgentProposalRepository $proposals,
         private readonly OperationalSettings $settings,
         private readonly LedgerRepository $ledger,
+        private readonly AdministrativeExpenseRepository $administrativeExpenses,
         private readonly float $costCentsPerQuery,
     ) {
     }
