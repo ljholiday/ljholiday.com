@@ -61,6 +61,8 @@ use LjHoliday\App\Tasks\Handlers\ReconcileShelfpressHandler;
 use LjHoliday\App\Tasks\TaskQueue;
 
 $app = require dirname(__DIR__) . '/bootstrap/app.php';
+require __DIR__ . '/support.php';
+refuseInProduction($app);
 $pdo = $app->container()->get(PDO::class);
 
 $failures = [];

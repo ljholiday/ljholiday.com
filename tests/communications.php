@@ -74,6 +74,8 @@ use LjHoliday\App\Tasks\Handlers\SendOutboundMailHandler;
 use LjHoliday\App\Tasks\TaskQueue;
 
 $app = require dirname(__DIR__) . '/bootstrap/app.php';
+require __DIR__ . '/support.php';
+refuseInProduction($app);
 $pdo = $app->container()->get(PDO::class);
 
 // The same handler set bin/console's queue:work registers, so the real recurring tasks

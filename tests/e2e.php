@@ -23,25 +23,18 @@ declare(strict_types=1);
  * progress (not merely in isolation), and a replayed fulfillment -- as a retried webhook would
  * cause -- never double-records revenue.
  *
- * Finding: acceptance testing runs against its own isolated database (DB_DATABASE overridden
- * below, before bootstrap/app.php loads, to a dedicated `test_ljholiday` database -- never the
- * real `ljholiday` one), so the broad task-reschedule UPDATE and pending-reasoning-task DELETE
- * this test's cleanup performs are safe by construction: isolation is a property of which
- * database the connection points at, not of how narrowly a query's WHERE clause is written.
- * Nothing here reaches production, spends real money, sends real mail or publishes anything
- * publicly.
- *
- * One-time setup, before this test can run (never performed automatically, since this process
- * has no privilege to create databases or grant itself access):
- *   CREATE DATABASE IF NOT EXISTS test_ljholiday CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
- *   GRANT ALL PRIVILEGES ON test_ljholiday.* TO 'ljholiday'@'localhost';
- *   FLUSH PRIVILEGES;
- * then once: DB_DATABASE=test_ljholiday php bin/console migrate:up
+ * Runs against the real `ljholiday` database -- the single local development/testing
+ * database, the same one every other composer test:* suite already runs against -- never a
+ * separate database of its own. Isolation here is the same discipline every other test in this
+ * project already uses: every row this test creates is scoped to its own test-specific
+ * objective/product/contact and deleted in `finally`, every `operational_settings` value it
+ * changes is captured before and restored after, and its broad-looking task-reschedule UPDATE
+ * and pending-reasoning-task DELETE are themselves scoped (see `$tick()` and `$cleanupData()`
+ * below) rather than relying on a separate database for safety. `refuseInProduction()`
+ * (tests/support.php) additionally refuses to run at all if APP_ENV is production, regardless
+ * of which database it points at. Nothing here spends real money, sends real mail or publishes
+ * anything publicly.
  */
-
-// Point at a dedicated database for this run, before anything in bootstrap/app.php connects --
-// the real `ljholiday` database is never touched by this test.
-$_ENV['DB_DATABASE'] = 'test_ljholiday';
 
 $fixtureDir = sys_get_temp_dir() . '/ljholiday-e2e-search-' . bin2hex(random_bytes(8));
 mkdir($fixtureDir);
@@ -103,6 +96,9 @@ $_ENV['AI_INPUT_PRICE_CENTS_PER_1K'] = '1';
 $_ENV['AI_OUTPUT_PRICE_CENTS_PER_1K'] = '2';
 $_ENV['SEARCH_API_KEY'] = 'brave-fixture-token';
 $_ENV['SEARCH_API_BASE'] = "http://127.0.0.1:{$searchPort}";
+// This test's research_market retrieval points at the loopback search fixture itself, which
+// PageContentFetcher's SSRF protection would otherwise correctly refuse as a private address.
+$_ENV['PAGE_FETCHER_ALLOW_PRIVATE_HOSTS'] = 'true';
 $_ENV['OUTBOUND_MAIL_ENABLED'] = 'true';
 $_ENV['MAIL_SPOOL'] = $spoolDir;
 $_ENV['CHECKOUT_ENABLED'] = 'true';
@@ -142,6 +138,8 @@ use LjHoliday\App\Tasks\Handlers\SendOutboundMailHandler;
 use LjHoliday\App\Tasks\TaskQueue;
 
 $app = require dirname(__DIR__) . '/bootstrap/app.php';
+require __DIR__ . '/support.php';
+refuseInProduction($app);
 $pdo = $app->container()->get(PDO::class);
 
 $failures = [];
@@ -271,11 +269,27 @@ try {
     $objectiveId = $objectives->create('test-phase7: build and sell a small digital product line', 5);
     $productSlug = 'fixture-ebook-' . $objectiveId;
 
-    $tick = static function () use ($pdo, $objectiveId, $dispatcher): void {
+    $tick = static function () use ($pdo, $objectiveId, $buyerEmail, $dispatcher): void {
         // Makes this objective due again and its tasks claimable right now -- accelerating the
-        // real schedule for a test, not instructing any business decision.
+        // real schedule for a test, not instructing any business decision. agent.reason is the
+        // one global, self-perpetuating reasoning clock every objective shares (never one row
+        // per objective), so accelerating it is accelerating the shared clock itself, not
+        // another objective's own data. email.outbound rows are per-message, so acceleration is
+        // scoped to messages addressed to this test's own buyer contact, never anyone else's
+        // queued mail.
         $pdo->prepare('UPDATE objectives SET last_reasoned_at = NULL WHERE id = ?')->execute([$objectiveId]);
-        $pdo->exec("UPDATE tasks SET run_at = NOW() WHERE task_type IN ('agent.reason', 'email.outbound') AND status = 'pending'");
+        $pdo->exec("UPDATE tasks SET run_at = NOW() WHERE task_type = 'agent.reason' AND status = 'pending'");
+        $pdo->prepare(
+            "UPDATE tasks
+             SET run_at = NOW()
+             WHERE task_type = 'email.outbound' AND status = 'pending'
+               AND JSON_UNQUOTE(JSON_EXTRACT(payload, '$.message_id')) IN (
+                   SELECT m.id FROM messages m
+                   JOIN conversations c ON c.id = m.conversation_id
+                   JOIN contacts ct ON ct.id = c.contact_id
+                   WHERE ct.email = ?
+               )",
+        )->execute([$buyerEmail]);
         $dispatcher->run();
     };
 
@@ -335,7 +349,9 @@ try {
                 $checkoutUrl = $checkout->create($product, '127.0.0.1');
                 $check(str_starts_with($checkoutUrl, "http://127.0.0.1:{$stripePort}/fixture-checkout/"), 'a simulated buyer can start checkout on the product the agent itself published');
 
-                $order = $pdo->query('SELECT * FROM orders ORDER BY id DESC LIMIT 1')->fetch();
+                $orderQuery = $pdo->prepare('SELECT * FROM orders WHERE product_id = ? ORDER BY id DESC LIMIT 1');
+                $orderQuery->execute([$product['id']]);
+                $order = $orderQuery->fetch();
                 touch($stripeDir . '/' . $order['session_id'] . '.paid');
                 $status = $fulfillment->fulfillFromSession($order['session_id']);
                 $check($status === 'paid', 'the simulated purchase is fulfilled');

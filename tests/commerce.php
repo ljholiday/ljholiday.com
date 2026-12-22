@@ -61,6 +61,8 @@ use LjHoliday\App\Controller\StripeWebhookController;
 use LjHoliday\Framework\Http\Request;
 
 $app = require dirname(__DIR__) . '/bootstrap/app.php';
+require __DIR__ . '/support.php';
+refuseInProduction($app);
 $pdo = $app->container()->get(PDO::class);
 
 $failures = [];
@@ -128,8 +130,10 @@ try {
     $checkoutUrl = $checkout->create($product, '127.0.0.1');
     $check(str_starts_with($checkoutUrl, "http://127.0.0.1:{$port}/fixture-checkout/cs_test_ljholiday"), 'checkout creates a Session on the configured Stripe price and returns its URL');
 
-    $orderA = $pdo->query('SELECT * FROM orders ORDER BY id DESC LIMIT 1')->fetch();
-    $check($orderA['product_id'] === $product['id'], 'the order is attributed to the product being purchased');
+    $orderAQuery = $pdo->prepare('SELECT * FROM orders WHERE product_id = ? ORDER BY id DESC LIMIT 1');
+    $orderAQuery->execute([$product['id']]);
+    $orderA = $orderAQuery->fetch();
+    $check($orderA !== false && $orderA['product_id'] === $product['id'], 'the order is attributed to the product being purchased');
 
     // --- Immediate post-redirect confirmation (buyer lands on the success_url) ---
     touch($fixtureDir . '/' . $orderA['session_id'] . '.paid');
@@ -151,7 +155,9 @@ try {
 
     // --- Signed webhook fulfillment, for a second order ---
     $checkout->create($product, '127.0.0.1');
-    $orderB = $pdo->query('SELECT * FROM orders ORDER BY id DESC LIMIT 1')->fetch();
+    $orderBQuery = $pdo->prepare('SELECT * FROM orders WHERE product_id = ? ORDER BY id DESC LIMIT 1');
+    $orderBQuery->execute([$product['id']]);
+    $orderB = $orderBQuery->fetch();
     touch($fixtureDir . '/' . $orderB['session_id'] . '.paid');
 
     $webhook = $app->container()->get(StripeWebhookController::class);

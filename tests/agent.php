@@ -100,6 +100,9 @@ $_ENV['OUTBOUND_MAIL_ENABLED'] = 'true';
 $_ENV['MAIL_SPOOL'] = $spoolDir;
 $_ENV['SEARCH_API_KEY'] = 'brave-fixture-token';
 $_ENV['SEARCH_API_BASE'] = "http://127.0.0.1:{$searchPort}";
+// This test's research_market retrieval points at the loopback search fixture itself, which
+// PageContentFetcher's SSRF protection would otherwise correctly refuse as a private address.
+$_ENV['PAGE_FETCHER_ALLOW_PRIVATE_HOSTS'] = 'true';
 $_ENV['CHECKOUT_ENABLED'] = 'true';
 $_ENV['STRIPE_SECRET_KEY'] = 'sk_test_fixture';
 $_ENV['STRIPE_WEBHOOK_SECRET'] = 'whsec_fixture';
@@ -133,6 +136,8 @@ use LjHoliday\App\Tasks\Handlers\SendOutboundMailHandler;
 use LjHoliday\App\Tasks\TaskQueue;
 
 $app = require dirname(__DIR__) . '/bootstrap/app.php';
+require __DIR__ . '/support.php';
+refuseInProduction($app);
 $pdo = $app->container()->get(PDO::class);
 
 $failures = [];
