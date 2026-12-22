@@ -152,8 +152,10 @@ The reasoning/execution split: `AiProvider` proposes one action for a task;
 model's output is never code, SQL or a shell command — only an
 `action_type` from a fixed, closed list plus a small, type-checked payload.
 Provider-agnostic throughout: nothing in `AgentService` or
-`AgentActionExecutor` names Anthropic; `AnthropicProvider` is one
-implementation of the `AiProvider` interface, not a dependency of it.
+`AgentActionExecutor` names Anthropic, OpenAI or Ollama; `AnthropicProvider`,
+`OpenAiProvider` and `OllamaProvider` are interchangeable implementations of
+the `AiProvider` interface, not a dependency of it, selected per call by
+reasoning tier (`ModelTier`/`ModelRouter` — see below), not by name.
 
 - `objectives`, `opportunities` tables (migration 005) — a persistent
   business objective, the opportunities proposed and evaluated under it, and
@@ -227,11 +229,34 @@ implementation of the `AiProvider` interface, not a dependency of it.
   `AgentReasoningHandler` binds into `$context['prospect_id']` for
   `outreach` — the model may propose outreach, but never choose who it
   targets, the same structural rule Phase 4 already applied to `reply`.
-- `AnthropicProvider` — the one real `AiProvider` implemented today. Fails
-  closed: both `ai_input_price_cents_per_1k` and `ai_output_price_cents_per_1k`
-  must be positive before it will estimate a cost or make a call at all, so
-  unset pricing can never look like free inference. `AI_API_BASE` is
-  overridable so tests run against a loopback fixture instead of the real API.
+- Reasoning tiers (architectural reference: mind.elonn.com's own tier
+  design, no runtime dependency on it) — `ModelTier` (`frontier`, `cheap`,
+  `in_house`) and `ModelRouter` resolve an `AiProvider` per call. Each tier
+  independently configures its own provider, model, availability and
+  per-million-token pricing (input, cached input, output); provider
+  credentials are shared across tiers. Only `frontier` is enabled by
+  default. A tier that is disabled, or enabled with no model name, falls
+  back to `frontier`; if `frontier` itself cannot resolve, `ModelRouter`
+  returns `UnavailableAiProvider`, which fails closed from
+  `estimateMaxCostCents()` itself — before `AgentService` would ever
+  reserve anything — so a fallback can never spend what a properly
+  configured tier would not also have been allowed to.
+  `AnthropicProvider`, `OpenAiProvider` and `OllamaProvider` are
+  interchangeable implementations of the one `AiProvider` contract; business
+  logic (`AgentService`, `AgentActionExecutor`) never references a provider
+  or model name directly, only the contract and the tier requested.
+  `ProposalContract` holds the single system prompt and JSON-proposal
+  validation every provider shares, so switching providers never changes
+  what counts as a valid action. `ModelPricing` fails closed exactly as
+  before: a tier's input and output price per million tokens must both be
+  positive before it will estimate a cost or make a call at all. Frontier
+  alone falls back to the legacy `AI_API_KEY` / `AI_MODEL` / `AI_MAX_TOKENS`
+  / `AI_INPUT_PRICE_CENTS_PER_1K` / `AI_OUTPUT_PRICE_CENTS_PER_1K` keys when
+  its own `MODEL_FRONTIER_*` keys are unset (pricing converted to the new
+  per-million unit, `ModelPricing::fromLegacyCentsPer1k`), so an
+  already-configured deployment keeps working unchanged. `*_API_BASE` /
+  `OLLAMA_URL` are overridable so tests run against loopback fixtures
+  instead of the real APIs.
 - `AgentReasoningHandler` (`agent.reason`) — the actual autonomy: a
   self-perpetuating Phase 1 task, same pattern as `orders.reconcile`, that
   takes one bounded step on every active objective due (a 30-minute
@@ -258,13 +283,15 @@ implementation of the `AiProvider` interface, not a dependency of it.
   `agent:objective:set|list`, `agent:report` (a deterministic aggregation —
   owner reporting never itself costs an inference call), `research:run
   QUERY [OBJECTIVE_ID]`, `prospects:list [STATUS]`. `preflight` additionally
-  checks that a non-zero AI budget has `AI_API_KEY`/`AI_MODEL`/positive
-  pricing actually configured, and that the `research_evidence`/`prospects`
-  tables exist.
+  checks that a non-zero AI budget has a usable frontier tier — resolved
+  through `ModelRouter` exactly as a real call would be, legacy or per-tier
+  configuration alike — and that the `research_evidence`/`prospects` tables
+  exist.
 
-Tested by `composer test:agent` against loopback fixtures standing in for
-the Anthropic Messages, Brave Search and Stripe APIs — no network access
-and no real credential. Covers every action type, atomic reservation under
+Tested by `composer test:agent` and `composer test:model-router` against
+loopback fixtures standing in for the Anthropic Messages, OpenAI Responses,
+Ollama chat, Brave Search and Stripe APIs — no network access and no real
+credential. Covers every action type, atomic reservation under
 real concurrency (two `agent:act` processes against a one-reservation
 budget), fractional-cent cost, fail-closed pricing, an uncertain-outcome
 reservation preserved then reconciled, a reply/outreach/qualify bound to
@@ -511,10 +538,12 @@ blocks further development; each unblocks exactly the phase named.
 - **Phase 3:** a dedicated mailbox (IMAP/SMTP credentials) receiving copies of
   `sales@`, `support@`, `info@` — alongside the existing personal forwarding,
   not replacing it.
-- **Phase 4:** an Anthropic API key (`AnthropicProvider` is implemented
-  against it already; confirm if a different provider is actually wanted),
-  a Brave Search API key (`BraveSearchProvider` is implemented against it
-  already; confirm if a different search provider is actually wanted), and
+- **Phase 4:** a credential for whichever provider the frontier reasoning
+  tier is configured to use (Anthropic, OpenAI and Ollama are all
+  implemented; `cheap`/`in_house` tiers are optional, independently
+  opt-in), a Brave Search API key (`BraveSearchProvider` is implemented
+  against it already; confirm if a different search provider is actually
+  wanted), and
   the owner setting a non-zero `ai_daily_budget_cents`
   (`bin/console settings:set ai_daily_budget_cents <cents>`) once ready for
   the agent to actually spend on inference.

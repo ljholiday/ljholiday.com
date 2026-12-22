@@ -26,7 +26,8 @@ external-activity control off:
 | `OUTBOUND_MAIL_ENABLED` | `false` | leave `false` until the dedicated business mailbox exists |
 | `MAIL_IDENTITY_*` | `*@ljholiday.com` | confirm these match the real mailbox's accepted addresses |
 | `IMAP_*` | blank | the real mailbox's IMAP credentials, once provisioned |
-| `AI_API_KEY` / `AI_MODEL` / `AI_*_PRICE_CENTS_PER_1K` | blank/0 | the real Anthropic credential and its actual per-1k pricing, once provisioned |
+| `MODEL_FRONTIER_NAME` / `MODEL_FRONTIER_*_PRICE_PER_MILLION` | blank/0 | the frontier tier's real model name and its actual per-million-token pricing, once provisioned (legacy `AI_MODEL`/`AI_*_PRICE_CENTS_PER_1K` still work if already set) |
+| `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` / `OLLAMA_URL` | blank/blank/`http://127.0.0.1:11434` | whichever provider credential(s) the enabled tiers' `MODEL_*_PROVIDER` values actually need, once provisioned |
 | `SEARCH_API_KEY` / `SEARCH_COST_CENTS_PER_QUERY` | blank/0 | the real search provider credential and its actual per-query cost under the configured plan |
 | `PAGE_FETCHER_ALLOW_PRIVATE_HOSTS` | `false` | **never** set this in real configuration — it exists only for `tests/agent.php`/`tests/e2e.php`'s own loopback fixture and disables `PageContentFetcher`'s SSRF protection entirely; `preflight` fails outright if it is ever true |
 
@@ -55,11 +56,14 @@ php bin/console preflight
 
 `preflight` checks PHP itself, that every migration has actually been
 applied, that commerce/communications/agent configuration is internally
-consistent (e.g. a non-zero AI budget requires `AI_API_KEY`/`AI_MODEL`/real
-positive pricing to actually be set; a non-test Stripe key requires
-`COMMERCE_LIVE_AUTHORIZED`), that `PAGE_FETCHER_ALLOW_PRIVATE_HOSTS` (test-
-only; disables research page-retrieval's SSRF protection) is not set, and
-exits non-zero on the first problem found.
+consistent (e.g. a non-zero AI budget requires the frontier reasoning tier
+to actually resolve to a usable, priced provider — checked through
+`ModelRouter` exactly as a real call would be, whether that tier is
+configured via the legacy `AI_*` keys or the per-tier `MODEL_FRONTIER_*`
+ones; a non-test Stripe key requires `COMMERCE_LIVE_AUTHORIZED`), that
+`PAGE_FETCHER_ALLOW_PRIVATE_HOSTS` (test-only; disables research
+page-retrieval's SSRF protection) is not set, and exits non-zero on the
+first problem found.
 Run it again after any `.env` change and after every deployment, before
 `queue:work` is ever allowed to run unattended.
 
@@ -262,11 +266,17 @@ start spending, start publishing) only they can make.
   credentials) receiving copies of `sales@`/`support@`/`info@`, alongside
   existing personal forwarding, not replacing it. Set
   `OUTBOUND_MAIL_ENABLED=true` only once this is real.
-- [ ] **AI inference (Phase 4):** an Anthropic API key and its actual
-  per-1k token pricing (`AnthropicProvider` is implemented against it
-  already; confirm if a different provider is actually wanted). Leave
-  `ai_daily_budget_cents` at `0` until ready for the agent to actually
-  spend, then `bin/console settings:set ai_daily_budget_cents <cents>`.
+- [ ] **AI inference (Phase 4):** the frontier reasoning tier's provider
+  credential (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY` or `OLLAMA_URL`,
+  matching `MODEL_FRONTIER_PROVIDER`; Anthropic, OpenAI and Ollama are all
+  implemented), its model name and its actual per-million-token pricing.
+  `cheap`/`in_house` are optional and independently opt-in
+  (`MODEL_CHEAP_ENABLED`/`MODEL_IN_HOUSE_ENABLED`) for routine reasoning or
+  self-hosted inference; leave them disabled to use frontier for
+  everything. Leave `ai_daily_budget_cents` at `0` until ready for the
+  agent to actually spend, then `bin/console settings:set
+  ai_daily_budget_cents <cents>` -- `preflight` confirms the frontier tier
+  actually resolves before that budget is relied on.
 - [ ] **Commercial research:** a Brave Search API key (or confirmation of a
   different provider) and its real per-query cost in
   `SEARCH_COST_CENTS_PER_QUERY` (`0` is the correct, honest value for a

@@ -18,6 +18,7 @@ composer test:business
 composer test:commerce
 composer test:communications
 composer test:agent
+composer test:model-router
 composer test:shelfpress
 composer test:e2e
 ```
@@ -156,10 +157,20 @@ own `$context` — the model drafts content, never picks who it goes to.
   `qualify_prospect`, `update_product_price`, `publish_product`,
   `retire_product`. Anything else, or a payload that fails validation, is
   recorded `rejected`, never run.
-- `AnthropicProvider` calls the Anthropic Messages API and requires its
-  reply to be exactly the proposal contract as JSON; a malformed or
-  non-JSON reply is recorded `failed`, never trusted. It fails closed on
-  unset or non-positive pricing rather than ever treating inference as free.
+- Reasoning runs on one of three independently configurable tiers —
+  `frontier`, `cheap`, `in_house` (`ModelTier`/`ModelRouter`, architectural
+  reference: mind.elonn.com's own tier design, no runtime dependency on
+  it). Each tier picks its own provider (`AnthropicProvider`,
+  `OpenAiProvider` or `OllamaProvider` — interchangeable implementations of
+  one `AiProvider` contract), model and per-million-token pricing; provider
+  credentials are shared across tiers. Only `frontier` is enabled by
+  default; a disabled or unconfigured tier falls back to `frontier`, and an
+  unconfigured `frontier` fails closed (`UnavailableAiProvider`) rather
+  than ever proceeding unpriced. Every provider requires its reply be
+  exactly the shared proposal contract as JSON (`ProposalContract`); a
+  malformed or non-JSON reply is recorded `failed`, never trusted. Pricing
+  fails closed (`ModelPricing`) on an unset or non-positive rate rather
+  than ever treating inference as free.
 - `AgentReasoningHandler` (`agent.reason`) is a self-perpetuating task, the
   same pattern as `orders.reconcile`, that takes one bounded step on every
   active objective due — this, not manual CLI use, is what makes the agent
@@ -177,6 +188,15 @@ own `$context` — the model drafts content, never picks who it goes to.
   APIs (`tests/fixtures/anthropic-server.php`,
   `tests/fixtures/search-server.php`, `tests/fixtures/stripe-server.php`);
   no network access or real credential is used.
+- `composer test:model-router` covers the tier architecture itself:
+  legacy-to-per-million pricing conversion, tier enable/fallback resolution
+  (including a missing shared credential and both the requested tier and
+  frontier failing to resolve), the OpenAI and Ollama providers' own
+  transport (`tests/fixtures/openai-server.php`,
+  `tests/fixtures/ollama-server.php`), and — the property this feature
+  must never weaken — that a fallback call is reserved and settled against
+  the real operating budget exactly like a direct one, and that an
+  unresolvable tier never reserves anything at all.
 
 ## Commercial research and customer acquisition
 
