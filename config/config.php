@@ -75,4 +75,12 @@ return [
         'ai_input_price_cents_per_1k' => (float) $env('AI_INPUT_PRICE_CENTS_PER_1K', '0'),
         'ai_output_price_cents_per_1k' => (float) $env('AI_OUTPUT_PRICE_CENTS_PER_1K', '0'),
     ],
+    // Commercial research: provider-independent -- BraveSearchProvider is one implementation
+    // of the SearchProvider interface, against Brave's own documented Web Search API shape.
+    'research' => [
+        'search_api_key' => $env('SEARCH_API_KEY', ''),
+        // Loopback-only, for tests/research.php and tests/e2e.php. Leave as the real API
+        // origin everywhere else.
+        'search_api_base' => $env('SEARCH_API_BASE', 'https://api.search.brave.com'),
+    ],
 ];
