@@ -710,6 +710,7 @@ $commands = [
             'Products: read' => static fn () => $client->products->all(['limit' => 1]),
             'Prices: read' => static fn () => $client->prices->all(['limit' => 1]),
             'Checkout Sessions: read' => static fn () => $client->checkout->sessions->all(['limit' => 1]),
+            'Balance: read' => static fn () => $client->balance->retrieve(),
         ];
 
         if ($app->container()->get(OperationalSettings::class)->isShelfpressReconciliationEnabled()) {

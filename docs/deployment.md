@@ -343,16 +343,17 @@ the code below actually calls — never the account's full secret key
 (`sk_...`), which would also hand LJHoliday every permission Shelfpress'
 own integration needs and more.
 
-LJHoliday's own commerce — independent of Shelfpress, and of whether
-reconciliation is ever turned on — needs only these three permissions.
-This is the **default, minimum key**: create it with these, and no
-others, to run LJHoliday's commerce on its own:
+LJHoliday's own commerce and reporting — independent of Shelfpress, and
+of whether reconciliation is ever turned on — needs only these four
+permissions. This is the **default, minimum key**: create it with these,
+and no others, to run LJHoliday's commerce and admin dashboard on its own:
 
 | Resource | Permission | Used by |
 | --- | --- | --- |
 | Products | Write | `StripeProductService::ensureProduct()` — searches and creates LJHoliday's own Products |
 | Prices | Write | `StripeProductService::ensureProductAndPrice()` — lists by `lookup_keys`, deactivates the old Price, creates the new one |
 | Checkout Sessions | Write | `CheckoutService::create()` (creates) and `FulfillmentService::fulfillFromSession()` (retrieves, with `line_items` expanded) |
+| Balance | Read | `AdminDashboardController::stripeBalance()` — retrieves the account's real available/pending balance for display on the admin dashboard; read-only, never written |
 
 Both provisioning calls above verify, against `metadata.ljholiday_slug`,
 that any existing Stripe Product or Price they find before reusing or
@@ -372,9 +373,9 @@ turned on, never before:
 | Balance Transactions | Read | reached via `expand: ['latest_charge.balance_transaction']` on the same calls — never called directly |
 
 Nothing in this codebase creates a Refund, resolves a Dispute, or reads
-Customers, Payouts, Balance, Webhook Endpoints or any other Stripe
-resource — leave all of those **None** on the restricted key, whether or
-not Shelfpress reconciliation is enabled.
+Customers, Payouts, Webhook Endpoints or any other Stripe resource beyond
+Balance above — leave all of those **None** on the restricted key,
+whether or not Shelfpress reconciliation is enabled.
 `charge.refunded`/`charge.dispute.created` are handled entirely from the
 webhook event payload and the Charge fields the expands above already
 retrieve (`amount_refunded`, `disputed`); no separate Refunds or Disputes
@@ -386,9 +387,10 @@ permission is ever exercised.
 php bin/console stripe:verify
 ```
 
-This makes one safe, read-only, `limit=1` list call per resource LJHoliday
-independently requires and reports `ok`/`FAIL` for each; it checks the
-three Shelfpress-only resources too, but only when
+This makes one safe, read-only call per resource LJHoliday independently
+requires — a `limit=1` list call for Products/Prices/Checkout Sessions, a
+plain retrieve for Balance, which has no list endpoint — and reports
+`ok`/`FAIL` for each; it checks the three Shelfpress-only resources too, but only when
 `shelfpress_reconciliation_enabled` is actually on, printing `skip` for
 them otherwise — a key carrying only the default, minimum permissions
 above still passes this command while that setting is off, its default.

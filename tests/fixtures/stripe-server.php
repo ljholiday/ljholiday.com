@@ -129,6 +129,19 @@ foreach ([
     }
 }
 
+// Balance has no list endpoint -- a single retrieve, for bin/console stripe:verify and
+// AdminDashboardController::stripeBalance() (tests/admin_dashboard.php) to exercise the same
+// way the list endpoints above are exercised.
+if ($method === 'GET' && $path === '/v1/balance') {
+    if (is_file($directory . '/deny_balance.flag')) {
+        http_response_code(403);
+        echo json_encode(['error' => ['type' => 'invalid_request_error', 'code' => 'permission_denied', 'message' => 'This API key does not have permission to perform this request on resource: balance.']]);
+        exit;
+    }
+    echo json_encode(['object' => 'balance', 'available' => [['amount' => 0, 'currency' => 'usd']], 'pending' => [['amount' => 0, 'currency' => 'usd']]]);
+    exit;
+}
+
 // Stands in for Stripe's own Products/Prices API, for StripeProductService's test-mode
 // provisioning (tests/commerce.php, tests/e2e.php). Each object is stored as a file keyed by
 // its own id, exactly like the Checkout/PaymentIntent fixtures above.

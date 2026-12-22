@@ -110,7 +110,7 @@ try {
     $settings->set('shelfpress_reconciliation_enabled', 'false');
     [$exit, $stdout, $stderr] = $runVerify($baseEnv);
     $check($exit === 0, 'with Shelfpress reconciliation disabled, every required resource readable exits 0');
-    foreach (['Products', 'Prices', 'Checkout Sessions'] as $resource) {
+    foreach (['Products', 'Prices', 'Checkout Sessions', 'Balance'] as $resource) {
         $check(str_contains($stdout, "ok   {$resource}: read"), "{$resource} read access reports ok");
     }
     $check(str_contains($stdout, 'skip Payment Intents/Charges/Balance Transactions'), 'the Shelfpress-only resources are explicitly skipped, not checked, while reconciliation is disabled');
@@ -122,7 +122,7 @@ try {
     $settings->set('shelfpress_reconciliation_enabled', 'true');
     [$exit, $stdout, $stderr] = $runVerify($baseEnv);
     $check($exit === 0, 'with Shelfpress reconciliation enabled and every resource readable, exit is still 0');
-    foreach (['Products: read', 'Prices: read', 'Checkout Sessions: read', 'Payment Intents: read (Shelfpress reconciliation)', 'Charges: read (Shelfpress reconciliation)', 'Balance Transactions: read (Shelfpress reconciliation)'] as $resource) {
+    foreach (['Products: read', 'Prices: read', 'Checkout Sessions: read', 'Balance: read', 'Payment Intents: read (Shelfpress reconciliation)', 'Charges: read (Shelfpress reconciliation)', 'Balance Transactions: read (Shelfpress reconciliation)'] as $resource) {
         $check(str_contains($stdout, "ok   {$resource}"), "{$resource} reports ok once Shelfpress reconciliation is enabled");
     }
 
@@ -134,6 +134,16 @@ try {
     $check(str_contains($stdout, 'FAIL Charges: read'), 'the denied resource is reported as FAIL, not silently skipped');
     $check(str_contains($stdout, 'ok   Products: read'), 'an unrelated resource denial does not affect other resources');
     unlink($fixtureDir . '/deny_charges.flag');
+
+    // --- Balance is a plain retrieve, not a list call -- denial is exercised separately to
+    // prove that code path reports FAIL the same way the list-based resources do ---
+    $settings->set('shelfpress_reconciliation_enabled', 'false');
+    file_put_contents($fixtureDir . '/deny_balance.flag', '1');
+    [$exit, $stdout, $stderr] = $runVerify($baseEnv);
+    $check($exit === 1, 'a denied Balance exits 1');
+    $check(str_contains($stdout, 'FAIL Balance: read'), 'a denied Balance is reported as FAIL, not silently skipped');
+    $check(str_contains($stdout, 'ok   Products: read'), 'a Balance denial does not affect other resources');
+    unlink($fixtureDir . '/deny_balance.flag');
 } finally {
     $cleanup();
 }
