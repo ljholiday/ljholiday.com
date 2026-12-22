@@ -34,6 +34,22 @@ final class ProductRepository
         return (int) $this->db->lastInsertId();
     }
 
+    /** Merges new keys into a product's existing metadata; a draft only (a live product's terms should not shift under buyers). */
+    public function updateMetadata(string $slug, array $metadata): void
+    {
+        $product = $this->find($slug);
+        if ($product === null) {
+            throw new DomainException("No product is registered at slug: {$slug}");
+        }
+        if ($product['status'] !== 'draft') {
+            throw new DomainException("Only a draft product's metadata can be changed: {$slug}");
+        }
+
+        $merged = array_merge($product['metadata'], $metadata);
+        $statement = $this->db->prepare('UPDATE products SET metadata = ? WHERE slug = ?');
+        $statement->execute([json_encode($merged, JSON_THROW_ON_ERROR), $slug]);
+    }
+
     public function publish(string $slug): void
     {
         $statement = $this->db->prepare(

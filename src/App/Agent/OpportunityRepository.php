@@ -1,0 +1,69 @@
+<?php
+
+declare(strict_types=1);
+
+namespace LjHoliday\App\Agent;
+
+use PDO;
+
+/** Candidate business opportunities: proposed, evaluated, and optionally linked to the product created from one. */
+final class OpportunityRepository
+{
+    public function __construct(private readonly PDO $db)
+    {
+    }
+
+    public function propose(?int $objectiveId, string $description): int
+    {
+        $statement = $this->db->prepare('INSERT INTO opportunities (objective_id, description) VALUES (?, ?)');
+        $statement->execute([$objectiveId, $description]);
+
+        return (int) $this->db->lastInsertId();
+    }
+
+    public function evaluate(int $id, int $score, string $rationale, string $status): void
+    {
+        $statement = $this->db->prepare(
+            'UPDATE opportunities SET evaluation_score = ?, evaluation_rationale = ?, status = ? WHERE id = ?',
+        );
+        $statement->execute([$score, $rationale, $status, $id]);
+    }
+
+    public function linkProduct(int $id, int $productId): void
+    {
+        $this->db->prepare('UPDATE opportunities SET product_id = ? WHERE id = ?')->execute([$productId, $id]);
+    }
+
+    /** @return array<string, mixed>|null */
+    public function find(int $id): ?array
+    {
+        $select = $this->db->prepare('SELECT * FROM opportunities WHERE id = ?');
+        $select->execute([$id]);
+
+        $opportunity = $select->fetch();
+
+        return $opportunity === false ? null : $opportunity;
+    }
+
+    /** @return list<array<string, mixed>> */
+    public function allForObjective(int $objectiveId): array
+    {
+        $statement = $this->db->prepare('SELECT * FROM opportunities WHERE objective_id = ? ORDER BY id DESC');
+        $statement->execute([$objectiveId]);
+
+        return $statement->fetchAll();
+    }
+
+    /** @return list<array<string, mixed>> */
+    public function all(?string $status = null): array
+    {
+        if ($status === null) {
+            return $this->db->query('SELECT * FROM opportunities ORDER BY id DESC')->fetchAll();
+        }
+
+        $statement = $this->db->prepare('SELECT * FROM opportunities WHERE status = ? ORDER BY id DESC');
+        $statement->execute([$status]);
+
+        return $statement->fetchAll();
+    }
+}
