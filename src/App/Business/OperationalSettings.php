@@ -60,4 +60,15 @@ final class OperationalSettings
     {
         return $this->get('publication_enabled', 'false') === 'true';
     }
+
+    /**
+     * Independent of suspension and of every other activation control, for the same reason.
+     * Shelfpress is a standalone business LJHoliday does not require; reconciling its Stripe
+     * transactions is read-only and makes no Shelfpress change, but it is still a recurring
+     * external request LJHoliday has no need to make until the owner opts in.
+     */
+    public function isShelfpressReconciliationEnabled(): bool
+    {
+        return $this->get('shelfpress_reconciliation_enabled', 'false') === 'true';
+    }
 }

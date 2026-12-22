@@ -7,10 +7,11 @@ declare(strict_types=1);
  * loopback Stripe fixture (no network access, no real Stripe account, and no connection at all
  * to the real Shelfpress application or its database). Fixture payment intents are written
  * directly as files, standing in for transactions Shelfpress already created in Stripe:
- * LJHoliday only ever reads them. Covers: identifying a Shelfpress transaction by its existing
- * metadata, recording revenue/fee/refund history idempotently, ignoring a transaction that is
- * not Shelfpress's, the scheduled sweep's watermark, and excluding Shelfpress's reconciled
- * history from the agent's own operating-capital ceiling.
+ * LJHoliday only ever reads them. Covers: reconciliation disabled by default makes no Stripe
+ * request and logs nothing, identifying a Shelfpress transaction by its existing metadata,
+ * recording revenue/fee/refund history idempotently, ignoring a transaction that is not
+ * Shelfpress's, the scheduled sweep's watermark, and excluding Shelfpress's reconciled history
+ * from the agent's own operating-capital ceiling.
  */
 
 $fixtureDir = sys_get_temp_dir() . '/ljholiday-shelfpress-test-' . bin2hex(random_bytes(8));
@@ -97,16 +98,19 @@ $writeIntent = static function (array $overrides) use ($fixtureDir): array {
 $settings = $app->container()->get(OperationalSettings::class);
 $originalTotalCapital = $settings->get('total_operating_capital_cents', '0');
 $originalWatermark = $settings->get('shelfpress_reconciled_until', '0');
+$originalReconciliationEnabled = $settings->get('shelfpress_reconciliation_enabled', 'false');
 
 $cleanupData = static function () use ($pdo): void {
     $pdo->prepare("DELETE FROM ledger_entries WHERE external_reference LIKE 'shelfpress:%'")->execute();
 };
 $cleanup = static function () use (
     $cleanupData, $fixtureDir, $fixtureProcess, $settings, $originalTotalCapital, $originalWatermark,
+    $originalReconciliationEnabled,
 ): void {
     $cleanupData();
     $settings->set('total_operating_capital_cents', (string) $originalTotalCapital);
     $settings->set('shelfpress_reconciled_until', (string) $originalWatermark);
+    $settings->set('shelfpress_reconciliation_enabled', (string) $originalReconciliationEnabled);
 
     if (is_resource($fixtureProcess)) {
         proc_terminate($fixtureProcess);
@@ -121,6 +125,28 @@ $cleanupData();
 try {
     $reconciliation = $app->container()->get(ShelfpressReconciliationService::class);
     $ledger = $app->container()->get(LedgerRepository::class);
+    $queue = $app->container()->get(TaskQueue::class);
+    $activity = $app->container()->get(ActivityLog::class);
+
+    // --- Disabled by default: no Stripe request, no log entry, still re-enqueues itself ---
+    $settings->set('shelfpress_reconciliation_enabled', 'false');
+    $check($settings->isShelfpressReconciliationEnabled() === false, 'Shelfpress reconciliation is disabled by default');
+    $disabledIntent = $writeIntent([]);
+    $watermarkBeforeDisabled = $settings->get('shelfpress_reconciled_until', '0');
+    $activityCountBefore = (int) $pdo->query("SELECT COUNT(*) FROM activity_log WHERE category = 'commerce'")->fetchColumn();
+    $pendingBeforeDisabled = (int) $pdo->query("SELECT COUNT(*) FROM tasks WHERE task_type = 'shelfpress.reconcile' AND status = 'pending'")->fetchColumn();
+    $shelfpressHandler = $app->container()->get(ReconcileShelfpressHandler::class);
+    $shelfpressHandler->handle([]);
+    $check($settings->get('shelfpress_reconciled_until', '0') === $watermarkBeforeDisabled, 'a disabled sweep never advances its watermark -- it never ran');
+    $activityCountAfter = (int) $pdo->query("SELECT COUNT(*) FROM activity_log WHERE category = 'commerce'")->fetchColumn();
+    $check($activityCountAfter === $activityCountBefore, 'a disabled sweep logs nothing, not even a routine warning');
+    $pendingAfterDisabled = (int) $pdo->query("SELECT COUNT(*) FROM tasks WHERE task_type = 'shelfpress.reconcile' AND status = 'pending'")->fetchColumn();
+    $check($pendingAfterDisabled === $pendingBeforeDisabled + 1, 'a disabled sweep still re-enqueues its own next run, so enabling it later takes effect without a redeploy');
+    $disabledLedgerRow = $pdo->prepare("SELECT * FROM ledger_entries WHERE external_reference = ?");
+    $disabledLedgerRow->execute(['shelfpress:' . $disabledIntent['id']]);
+    $check($disabledLedgerRow->fetch() === false, 'a disabled sweep makes no Stripe request and records nothing, even though a matching transaction exists');
+    $pdo->prepare("DELETE FROM tasks WHERE task_type = 'shelfpress.reconcile' AND status = 'pending' ORDER BY id DESC LIMIT 1")->execute();
+    array_map('unlink', glob($fixtureDir . '/pi_*.json') ?: []);
 
     // --- A Shelfpress transaction is identified by its existing metadata alone ---
     $intent = $writeIntent([]);
@@ -204,10 +230,9 @@ try {
     $staleRow->execute(['shelfpress:' . $staleIntent['id']]);
     $check($staleRow->fetch() === false, 'a transaction older than the watermark is left for a prior sweep to have already handled');
 
-    // --- The self-perpetuating handler advances its watermark and re-enqueues its own next run ---
-    $queue = $app->container()->get(TaskQueue::class);
-    $activity = $app->container()->get(ActivityLog::class);
-    $shelfpressHandler = $app->container()->get(ReconcileShelfpressHandler::class);
+    // --- The self-perpetuating handler advances its watermark and re-enqueues its own next run,
+    // once the owner has opted in ---
+    $settings->set('shelfpress_reconciliation_enabled', 'true');
     $dispatcher = new Dispatcher($pdo, $queue, $settings, $activity, [$shelfpressHandler->type() => $shelfpressHandler]);
     $pdo->exec("UPDATE tasks SET run_at = NOW() WHERE task_type = 'shelfpress.reconcile' AND status = 'pending'");
     $watermarkBefore = (int) $settings->get('shelfpress_reconciled_until', '0');

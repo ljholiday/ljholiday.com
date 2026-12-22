@@ -447,6 +447,7 @@ $commands = [
             'OUTBOUND_MAIL_ENABLED is false (correspondence)' => (bool) $app->config('communications.outbound_enabled') === false,
             'CHECKOUT_ENABLED is false (commerce)' => (bool) $app->config('commerce.checkout_enabled') === false,
             'COMMERCE_LIVE_AUTHORIZED is false (live payment)' => (bool) $app->config('commerce.live_authorized') === false,
+            'shelfpress_reconciliation_enabled is false (Shelfpress reconciliation)' => $settings->isShelfpressReconciliationEnabled() === false,
         ];
 
         $failed = false;
