@@ -61,3 +61,97 @@ function acquireSharedTestLock(PDO $pdo): void
         $release->execute([$lockName]);
     });
 }
+
+/**
+ * Starts a real php -S instance serving the actual application, with the given env overrides
+ * applied before bootstrap/app.php loads (through a tiny router wrapper, since this is a
+ * separate process from the test script's own). Shared by every admin-dashboard test
+ * (tests/admin_auth.php, tests/admin_dashboard.php): PHP's native session_start()/$_SESSION/
+ * cookie handling is tied to real HTTP headers, which an in-process Request object does not
+ * carry, so those suites drive a real server rather than calling $app->handle() directly.
+ *
+ * @param array<string, string> $env
+ * @return array{0: resource, 1: int, 2: string}
+ */
+function startAdminTestServer(array $env): array
+{
+    for ($attempt = 0; $attempt < 20; $attempt++) {
+        $socket = @stream_socket_server('tcp://127.0.0.1:0', $errno, $errstr);
+        if ($socket !== false) {
+            break;
+        }
+    }
+    if (!isset($socket) || $socket === false) {
+        fwrite(STDERR, "Could not find a free loopback port.\n");
+        exit(1);
+    }
+    $name = stream_socket_get_name($socket, false);
+    $port = (int) substr($name, strrpos($name, ':') + 1);
+    fclose($socket);
+
+    $routerPath = tempnam(sys_get_temp_dir(), 'ljholiday-admin-router-') . '.php';
+    $assignments = '';
+    foreach ($env as $key => $value) {
+        $assignments .= '$_ENV[' . var_export($key, true) . '] = ' . var_export($value, true) . ";\n";
+    }
+    file_put_contents(
+        $routerPath,
+        "<?php\ndeclare(strict_types=1);\n{$assignments}require " . var_export(dirname(__DIR__) . '/public/index.php', true) . ";\n",
+    );
+
+    $process = proc_open(
+        ['php', '-S', "127.0.0.1:{$port}", '-t', dirname(__DIR__) . '/public', $routerPath],
+        [1 => ['file', '/dev/null', 'w'], 2 => ['file', '/dev/null', 'w']],
+        $pipes,
+    );
+    if (!is_resource($process)) {
+        fwrite(STDERR, "Could not start the admin test server.\n");
+        exit(1);
+    }
+
+    $deadline = microtime(true) + 5;
+    while (microtime(true) < $deadline && !@fsockopen('127.0.0.1', $port)) {
+        usleep(50_000);
+    }
+
+    return [$process, $port, $routerPath];
+}
+
+/**
+ * One HTTP request against a running admin test server, with the caller's curl handle carrying
+ * cookies across calls (CURLOPT_COOKIEFILE set to '' on that handle enables curl's in-memory
+ * cookie engine, exactly like a real browser, with no file needed).
+ *
+ * @param array<string, string> $fields
+ * @return array{status: int, body: string, location: ?string}
+ */
+function adminTestRequest($ch, string $method, string $url, array $fields = []): array
+{
+    curl_setopt_array($ch, [
+        CURLOPT_URL => $url,
+        CURLOPT_CUSTOMREQUEST => $method,
+        CURLOPT_POSTFIELDS => $method === 'POST' ? http_build_query($fields) : null,
+        CURLOPT_RETURNTRANSFER => true,
+        CURLOPT_HEADER => true,
+        CURLOPT_FOLLOWLOCATION => false,
+        CURLOPT_TIMEOUT => 5,
+    ]);
+    $raw = curl_exec($ch);
+    if ($raw === false) {
+        throw new RuntimeException('curl request failed: ' . curl_error($ch));
+    }
+    $headerSize = curl_getinfo($ch, CURLINFO_HEADER_SIZE);
+    $headers = substr($raw, 0, $headerSize);
+    $body = substr($raw, $headerSize);
+    $location = null;
+    if (preg_match('/^Location:\s*(\S+)/mi', $headers, $match)) {
+        $location = $match[1];
+    }
+
+    return ['status' => (int) curl_getinfo($ch, CURLINFO_HTTP_CODE), 'body' => $body, 'location' => $location];
+}
+
+function adminTestExtractCsrf(string $body): ?string
+{
+    return preg_match('/name="_csrf" value="([a-f0-9]+)"/', $body, $match) ? $match[1] : null;
+}
