@@ -1,0 +1,87 @@
+<?php
+
+declare(strict_types=1);
+
+namespace LjHoliday\App\Business;
+
+use DomainException;
+use PDO;
+
+/** Deterministic, auditable record of revenue and expense, attributed to a product where known. */
+final class LedgerRepository
+{
+    public function __construct(private readonly PDO $db)
+    {
+    }
+
+    /**
+     * Records one entry. When $externalReference is given and already recorded, the entry is
+     * skipped and null is returned, so callers can safely replay the same payment notification.
+     */
+    public function record(
+        string $entryType,
+        int $amountCents,
+        string $description,
+        ?int $productId = null,
+        string $currency = 'usd',
+        string $source = 'manual',
+        ?string $externalReference = null,
+        ?string $occurredAt = null,
+    ): ?int {
+        if (!in_array($entryType, ['revenue', 'expense'], true)) {
+            throw new DomainException("Unknown ledger entry type: {$entryType}");
+        }
+        if ($amountCents <= 0) {
+            throw new DomainException('Ledger amounts must be a positive number of cents.');
+        }
+
+        $verb = $externalReference === null ? 'INSERT' : 'INSERT IGNORE';
+        $statement = $this->db->prepare(
+            "{$verb} INTO ledger_entries
+                (product_id, entry_type, amount_cents, currency, description, source, external_reference, occurred_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, COALESCE(?, NOW()))",
+        );
+        $statement->execute([
+            $productId, $entryType, $amountCents, $currency, $description, $source, $externalReference, $occurredAt,
+        ]);
+
+        return $statement->rowCount() === 1 ? (int) $this->db->lastInsertId() : null;
+    }
+
+    /** @return list<array{slug: string|null, revenue_cents: int, expense_cents: int, net_cents: int}> */
+    public function totalsByProduct(): array
+    {
+        $rows = $this->db->query(
+            "SELECT p.slug AS slug,
+                    SUM(CASE WHEN l.entry_type = 'revenue' THEN l.amount_cents ELSE 0 END) AS revenue_cents,
+                    SUM(CASE WHEN l.entry_type = 'expense' THEN l.amount_cents ELSE 0 END) AS expense_cents
+             FROM ledger_entries l
+             LEFT JOIN products p ON p.id = l.product_id
+             GROUP BY p.slug
+             ORDER BY p.slug",
+        )->fetchAll();
+
+        return array_map(static function (array $row): array {
+            $revenue = (int) $row['revenue_cents'];
+            $expense = (int) $row['expense_cents'];
+
+            return ['slug' => $row['slug'], 'revenue_cents' => $revenue, 'expense_cents' => $expense, 'net_cents' => $revenue - $expense];
+        }, $rows);
+    }
+
+    /** @return array{revenue_cents: int, expense_cents: int, net_cents: int} */
+    public function totals(): array
+    {
+        $row = $this->db->query(
+            "SELECT
+                SUM(CASE WHEN entry_type = 'revenue' THEN amount_cents ELSE 0 END) AS revenue_cents,
+                SUM(CASE WHEN entry_type = 'expense' THEN amount_cents ELSE 0 END) AS expense_cents
+             FROM ledger_entries",
+        )->fetch();
+
+        $revenue = (int) ($row['revenue_cents'] ?? 0);
+        $expense = (int) ($row['expense_cents'] ?? 0);
+
+        return ['revenue_cents' => $revenue, 'expense_cents' => $expense, 'net_cents' => $revenue - $expense];
+    }
+}
