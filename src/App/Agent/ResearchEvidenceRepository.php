@@ -66,4 +66,14 @@ final class ResearchEvidenceRepository
 
         return $statement->fetchAll();
     }
+
+    /** Business-wide, across every objective -- for owner reporting rather than one reasoning cycle's own context. @return list<array<string, mixed>> */
+    public function recent(int $limit = 10): array
+    {
+        $statement = $this->db->prepare('SELECT * FROM research_evidence ORDER BY id DESC LIMIT ?');
+        $statement->bindValue(1, $limit, PDO::PARAM_INT);
+        $statement->execute();
+
+        return $statement->fetchAll();
+    }
 }

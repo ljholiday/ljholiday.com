@@ -6,6 +6,10 @@ namespace LjHoliday\App\Controller;
 
 use LjHoliday\App\Admin\AdminSession;
 use LjHoliday\App\Agent\AgentProposalRepository;
+use LjHoliday\App\Agent\ObjectiveRepository;
+use LjHoliday\App\Agent\OpportunityRepository;
+use LjHoliday\App\Agent\ResearchEvidenceRepository;
+use LjHoliday\App\Business\ActivityLog;
 use LjHoliday\App\Business\AdministrativeExpenseRepository;
 use LjHoliday\App\Business\LedgerRepository;
 use LjHoliday\App\Business\OperationalSettings;
@@ -25,6 +29,10 @@ final class AdminDashboardController
         private readonly LedgerRepository $ledger,
         private readonly AdministrativeExpenseRepository $administrativeExpenses,
         private readonly StripeGateway $stripe,
+        private readonly ObjectiveRepository $objectives,
+        private readonly OpportunityRepository $opportunities,
+        private readonly ResearchEvidenceRepository $researchEvidence,
+        private readonly ActivityLog $activityLog,
     ) {
     }
 
@@ -34,7 +42,19 @@ final class AdminDashboardController
             'title' => 'Admin',
             'csrfToken' => $this->session->csrfToken(),
             'financials' => $this->financials(),
+            'activity' => $this->activity(),
         ]));
+    }
+
+    private function activity(): array
+    {
+        return [
+            'objectives' => $this->objectives->all(),
+            'opportunities' => $this->opportunities->all(),
+            'proposals' => $this->proposals->recent(15),
+            'research_evidence' => $this->researchEvidence->recent(15),
+            'events' => $this->activityLog->recent(20),
+        ];
     }
 
     /** Mirrors `bin/console agent:report`'s own operating-capital formula -- the single source of truth for what the agent has actually spent, duplicated here rather than abstracted, consistent with how that formula already appears three times in the codebase. */

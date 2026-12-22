@@ -85,6 +85,101 @@
                 </tbody>
             </table>
         </section>
+
+        <section>
+            <h2>Activity</h2>
+
+            <h3>Objectives</h3>
+            <table>
+                <thead><tr><th>#</th><th>Status</th><th>Priority</th><th>Description</th></tr></thead>
+                <tbody>
+                    <?php foreach ($activity['objectives'] as $objective): ?>
+                        <tr>
+                            <td><?= (int) $objective['id'] ?></td>
+                            <td><?= htmlspecialchars($objective['status']) ?></td>
+                            <td><?= (int) $objective['priority'] ?></td>
+                            <td><?= htmlspecialchars($objective['description']) ?></td>
+                        </tr>
+                    <?php endforeach; ?>
+                    <?php if ($activity['objectives'] === []): ?>
+                        <tr><td colspan="4">No objectives set.</td></tr>
+                    <?php endif; ?>
+                </tbody>
+            </table>
+
+            <h3>Opportunities</h3>
+            <table>
+                <thead><tr><th>#</th><th>Status</th><th>Score</th><th>Description</th></tr></thead>
+                <tbody>
+                    <?php foreach ($activity['opportunities'] as $opportunity): ?>
+                        <tr>
+                            <td><?= (int) $opportunity['id'] ?></td>
+                            <td><?= htmlspecialchars($opportunity['status']) ?></td>
+                            <td><?= htmlspecialchars((string) ($opportunity['evaluation_score'] ?? '-')) ?></td>
+                            <td><?= htmlspecialchars($opportunity['description']) ?></td>
+                        </tr>
+                    <?php endforeach; ?>
+                    <?php if ($activity['opportunities'] === []): ?>
+                        <tr><td colspan="4">No opportunities yet.</td></tr>
+                    <?php endif; ?>
+                </tbody>
+            </table>
+
+            <h3>Recent decisions and actions</h3>
+            <table>
+                <thead><tr><th>#</th><th>When</th><th>Status</th><th>Task</th><th>Action</th><th>Cost</th></tr></thead>
+                <tbody>
+                    <?php foreach ($activity['proposals'] as $proposal): ?>
+                        <tr>
+                            <td><?= (int) $proposal['id'] ?></td>
+                            <td><?= htmlspecialchars((string) $proposal['created_at']) ?></td>
+                            <td><?= htmlspecialchars($proposal['status']) ?></td>
+                            <td><?= htmlspecialchars($proposal['task_type']) ?></td>
+                            <td><?= htmlspecialchars((string) ($proposal['action_type'] ?? '-')) ?></td>
+                            <td>$<?= number_format($proposal['cost_cents'] / 100, 4) ?></td>
+                        </tr>
+                    <?php endforeach; ?>
+                    <?php if ($activity['proposals'] === []): ?>
+                        <tr><td colspan="6">No decisions yet.</td></tr>
+                    <?php endif; ?>
+                </tbody>
+            </table>
+
+            <h3>Recent research evidence</h3>
+            <table>
+                <thead><tr><th>#</th><th>Query</th><th>Source</th><th>Status</th></tr></thead>
+                <tbody>
+                    <?php foreach ($activity['research_evidence'] as $evidence): ?>
+                        <tr>
+                            <td><?= (int) $evidence['id'] ?></td>
+                            <td><?= htmlspecialchars($evidence['query']) ?></td>
+                            <td><a href="<?= htmlspecialchars($evidence['source_url']) ?>"><?= htmlspecialchars($evidence['title']) ?></a></td>
+                            <td><?= htmlspecialchars((string) ($evidence['retrieval_status'] ?? '-')) ?></td>
+                        </tr>
+                    <?php endforeach; ?>
+                    <?php if ($activity['research_evidence'] === []): ?>
+                        <tr><td colspan="4">No research evidence yet.</td></tr>
+                    <?php endif; ?>
+                </tbody>
+            </table>
+
+            <h3>Recent events</h3>
+            <table>
+                <thead><tr><th>When</th><th>Level</th><th>Summary</th></tr></thead>
+                <tbody>
+                    <?php foreach ($activity['events'] as $event): ?>
+                        <tr>
+                            <td><?= htmlspecialchars((string) $event['occurred_at']) ?></td>
+                            <td><?= htmlspecialchars($event['level']) ?></td>
+                            <td><?= htmlspecialchars($event['summary']) ?></td>
+                        </tr>
+                    <?php endforeach; ?>
+                    <?php if ($activity['events'] === []): ?>
+                        <tr><td colspan="3">No events yet.</td></tr>
+                    <?php endif; ?>
+                </tbody>
+            </table>
+        </section>
     </main>
 </body>
 </html>
