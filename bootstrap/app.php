@@ -9,6 +9,7 @@ use LjHoliday\App\Admin\LoginAttemptRepository;
 use LjHoliday\App\Agent\AgentActionExecutor;
 use LjHoliday\App\Agent\AgentProposalRepository;
 use LjHoliday\App\Agent\AgentService;
+use LjHoliday\App\Agent\Artifacts\ArtifactGeneratorRegistry;
 use LjHoliday\App\Agent\BraveSearchProvider;
 use LjHoliday\App\Agent\CommercialResearchService;
 use LjHoliday\App\Agent\ModelRouter;
@@ -122,6 +123,7 @@ $app->container()->bind(AgentActionExecutor::class, static function (Container $
         $c->get(StripeProductService::class),
         $c->get(OperationalSettings::class),
         $config['paths']['storage'] . '/products',
+        $c->get(ArtifactGeneratorRegistry::class),
     );
 });
 $app->container()->bind(AgentService::class, static function (Container $c): AgentService {

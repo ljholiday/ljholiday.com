@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace LjHoliday\App\Agent;
 
 use DomainException;
+use LjHoliday\App\Agent\Artifacts\ArtifactFormatClaimDetector;
+use LjHoliday\App\Agent\Artifacts\ArtifactGeneratorRegistry;
 use LjHoliday\App\Business\ActivityLog;
 use LjHoliday\App\Business\OperationalSettings;
 use LjHoliday\App\Business\ProductRepository;
@@ -39,11 +41,6 @@ final class AgentActionExecutor
 
     private const PRODUCT_TYPES = ['page', 'redirect', 'digital'];
 
-    /** A generated deliverable must be real content, not a placeholder, but bounded -- this is a stored file served to a paying buyer, not an arbitrarily large upload. */
-    private const MIN_DELIVERABLE_CHARS = 200;
-
-    private const MAX_DELIVERABLE_CHARS = 20000;
-
     /**
      * The independent, code-level check for "does this source actually invite contact" --
      * deliberately crude and literal rather than any judgment call, so authorization to
@@ -70,6 +67,7 @@ final class AgentActionExecutor
         private readonly StripeProductService $stripeProducts,
         private readonly OperationalSettings $settings,
         private readonly string $productStoragePath,
+        private readonly ArtifactGeneratorRegistry $artifactGenerators,
     ) {
     }
 
@@ -398,7 +396,23 @@ final class AgentActionExecutor
         $this->prospects->qualify($prospectId, $rationale);
     }
 
-    /** @param array<string, mixed> $payload */
+    /**
+     * For a digital product, 'format' names a registered ArtifactGeneratorRegistry key and
+     * 'spec' is that format's own structured input -- the model proposes the spec, the
+     * registered generator (deterministic PHP, never the model) actually produces the bytes.
+     * Both are optional: a payload with neither (every create_product payload before this
+     * registry existed) is treated as an explicit markdown.text spec built from 'content',
+     * exactly reproducing the previous behavior, so an in-flight proposal or a task already
+     * written against the old shape keeps working unchanged.
+     *
+     * Before any generation is attempted, the opportunity's own description (and the product's
+     * name) is checked for a literal claim naming a *different* registered format than the one
+     * actually being manufactured -- refusing to create a mismatched product at all, the
+     * earliest point "reevaluate... before manufacturing" can be enforced for every future call,
+     * including against an opportunity approved before this capability existed.
+     *
+     * @param array<string, mixed> $payload
+     */
     private function executeCreateProduct(array $payload): void
     {
         $opportunityId = (int) ($payload['opportunity_id'] ?? 0);
@@ -418,12 +432,30 @@ final class AgentActionExecutor
         }
 
         if ($productType === 'digital') {
-            // The deliverable's storage path is always derived from the slug by this
-            // executor, never taken from the model's payload -- there is no path-traversal
-            // surface here because the model never supplies a path at all.
-            $content = (string) ($payload['content'] ?? '');
-            $this->assertDeliverableContent($content);
-            $metadata = ['download_path' => $this->storeDeliverable($slug, $content)];
+            $formatKey = (string) ($payload['format'] ?? 'markdown.text');
+            $generatorSpec = $this->artifactGenerators->find($formatKey);
+            if ($generatorSpec === null) {
+                throw new DomainException(sprintf(
+                    'Unknown artifact format: %s. Available: %s.',
+                    $formatKey,
+                    implode(', ', array_map(static fn ($s) => $s->key, $this->artifactGenerators->all())),
+                ));
+            }
+
+            $this->assertClaimedFormatMatches("{$opportunity['description']} {$name}", $formatKey);
+
+            $spec = is_array($payload['spec'] ?? null) ? $payload['spec'] : ['content' => (string) ($payload['content'] ?? '')];
+            $generatorSpec->generator->validateSpec($spec);
+            $artifact = $generatorSpec->generator->generate($spec);
+
+            // The deliverable's storage path is always derived from the slug by this executor,
+            // never taken from the model's payload -- there is no path-traversal surface here
+            // because the model never supplies a path, and never chooses the extension either.
+            $metadata = [
+                'download_path' => $this->storeDeliverable($slug, $artifact->bytes, $generatorSpec->extension),
+                'artifact_format' => $formatKey,
+                'artifact_validated' => true,
+            ];
         } else {
             $metadata = is_array($payload['metadata'] ?? null) ? $payload['metadata'] : [];
             $this->assertProductMetadata($productType, $metadata);
@@ -433,30 +465,32 @@ final class AgentActionExecutor
         $this->opportunities->linkProduct($opportunityId, $productId);
     }
 
-    private function assertDeliverableContent(string $content): void
+    /**
+     * The one place both the "before manufacturing" (executeCreateProduct) and "before
+     * publication" (executePublishProduct) claims-match checks actually run -- a fixed, literal
+     * keyword check, never a judgment call, exactly like detectContactInvitationSignal() above.
+     * A claim naming no registered format at all is not a conflict with anything; only a claim
+     * for a *different* registered format than the one actually in use is refused.
+     */
+    private function assertClaimedFormatMatches(string $claimText, string $actualFormatKey): void
     {
-        $length = strlen($content);
-        if ($length < self::MIN_DELIVERABLE_CHARS || $length > self::MAX_DELIVERABLE_CHARS) {
-            throw new DomainException(sprintf(
-                'A digital deliverable must be between %d and %d characters (got %d).',
-                self::MIN_DELIVERABLE_CHARS,
-                self::MAX_DELIVERABLE_CHARS,
-                $length,
-            ));
-        }
-        if (str_contains($content, "\0")) {
-            throw new DomainException('A digital deliverable cannot contain binary data.');
+        $claimedFormatKey = ArtifactFormatClaimDetector::detect($claimText);
+        if ($claimedFormatKey !== null && $claimedFormatKey !== $actualFormatKey) {
+            throw new DomainException(
+                "This product's own opportunity/name names a different format ({$claimedFormatKey}) "
+                . "than the one actually being used ({$actualFormatKey}); refusing to proceed with a mismatched product.",
+            );
         }
     }
 
     /** Writes the generated deliverable under storage/products/ and returns its path, relative to that directory, for the product's download_path metadata. */
-    private function storeDeliverable(string $slug, string $content): string
+    private function storeDeliverable(string $slug, string $content, string $extension): string
     {
         if (!is_dir($this->productStoragePath) && !mkdir($this->productStoragePath, 0775, true) && !is_dir($this->productStoragePath)) {
             throw new DomainException('Could not create product storage directory.');
         }
 
-        $filename = $slug . '.txt';
+        $filename = $slug . '.' . $extension;
         if (file_put_contents($this->productStoragePath . '/' . $filename, $content, LOCK_EX) === false) {
             throw new DomainException('Could not store the generated deliverable.');
         }
@@ -514,7 +548,17 @@ final class AgentActionExecutor
         $this->products->updateMetadata($slug, ['amount_cents' => $amountCents, 'currency' => $currency]);
     }
 
-    /** Independently activated: refused while publication_enabled is false, even while discretionary activity is otherwise resumed. @param array<string, mixed> $payload */
+    /**
+     * Independently activated: refused while publication_enabled is false, even while
+     * discretionary activity is otherwise resumed. For a digital product, also refuses to
+     * publish unless its artifact actually passed generator validation
+     * (metadata.artifact_validated), and re-runs the same claims-match check
+     * executeCreateProduct() already ran -- defense in depth against metadata an older code
+     * path or a draft edit could have left inconsistent, not reliance on a single check made
+     * once, earlier, in a different action.
+     *
+     * @param array<string, mixed> $payload
+     */
     private function executePublishProduct(array $payload): void
     {
         if (!$this->settings->isPublicationEnabled()) {
@@ -524,6 +568,23 @@ final class AgentActionExecutor
         $slug = (string) ($payload['slug'] ?? '');
         if ($slug === '') {
             throw new DomainException('Publishing a product needs a slug.');
+        }
+
+        $product = $this->products->find($slug);
+        if ($product === null) {
+            throw new DomainException("No product is registered at slug: {$slug}");
+        }
+
+        if ($product['product_type'] === 'digital') {
+            if (($product['metadata']['artifact_validated'] ?? false) !== true) {
+                throw new DomainException("Product {$slug} has no successfully validated artifact; refusing to publish.");
+            }
+
+            $formatKey = (string) ($product['metadata']['artifact_format'] ?? 'markdown.text');
+            $opportunity = $this->opportunities->findByProductId((int) $product['id']);
+            if ($opportunity !== null) {
+                $this->assertClaimedFormatMatches("{$opportunity['description']} {$product['name']}", $formatKey);
+            }
         }
 
         $this->products->publish($slug);

@@ -52,6 +52,17 @@ final class OpportunityRepository
         return $opportunity === false ? null : $opportunity;
     }
 
+    /** The opportunity a product was actually manufactured from, if any -- used to re-derive its own format claim independent of whoever calls publish_product. @return array<string, mixed>|null */
+    public function findByProductId(int $productId): ?array
+    {
+        $select = $this->db->prepare('SELECT * FROM opportunities WHERE product_id = ?');
+        $select->execute([$productId]);
+
+        $opportunity = $select->fetch();
+
+        return $opportunity === false ? null : $opportunity;
+    }
+
     /** @return list<array<string, mixed>> */
     public function allForObjective(int $objectiveId): array
     {

@@ -601,6 +601,7 @@ try {
             $app->container()->get(StripeProductService::class),
             $settings,
             dirname(__DIR__) . '/storage/products',
+            $app->container()->get(\LjHoliday\App\Agent\Artifacts\ArtifactGeneratorRegistry::class),
         ),
         $settings,
         $activity,
