@@ -1,0 +1,105 @@
+<?php
+
+declare(strict_types=1);
+
+namespace LjHoliday\App\Business;
+
+use DomainException;
+use PDO;
+
+/** Owns the product and service registry: slugs, publication state and routing metadata. */
+final class ProductRepository
+{
+    /** Single-segment paths the framework, public assets or future system routes already own. */
+    private const RESERVED_SLUGS = [
+        '', 'admin', 'api', 'assets', 'console', 'cron', 'favicon.ico',
+        'hello', 'private', 'public', 'robots.txt', 'sitemap.xml', 'storage', 'vendor',
+    ];
+
+    public function __construct(private readonly PDO $db)
+    {
+    }
+
+    /** @param array<string, mixed> $metadata */
+    public function create(string $slug, string $name, string $productType, array $metadata = []): int
+    {
+        $this->assertAvailableSlug($slug);
+
+        $statement = $this->db->prepare(
+            'INSERT INTO products (slug, name, product_type, metadata) VALUES (?, ?, ?, ?)',
+        );
+        $statement->execute([$slug, $name, $productType, json_encode($metadata, JSON_THROW_ON_ERROR)]);
+
+        return (int) $this->db->lastInsertId();
+    }
+
+    public function publish(string $slug): void
+    {
+        $statement = $this->db->prepare(
+            "UPDATE products SET status = 'published', published_at = NOW()
+             WHERE slug = ? AND status IN ('draft', 'retired')",
+        );
+        $statement->execute([$slug]);
+        if ($statement->rowCount() !== 1) {
+            throw new DomainException("No draft or retired product is registered at slug: {$slug}");
+        }
+    }
+
+    public function retire(string $slug): void
+    {
+        $statement = $this->db->prepare(
+            "UPDATE products SET status = 'retired', retired_at = NOW() WHERE slug = ? AND status = 'published'",
+        );
+        $statement->execute([$slug]);
+        if ($statement->rowCount() !== 1) {
+            throw new DomainException("No published product is registered at slug: {$slug}");
+        }
+    }
+
+    /** @return array<string, mixed>|null */
+    public function find(string $slug): ?array
+    {
+        $statement = $this->db->prepare('SELECT * FROM products WHERE slug = ?');
+        $statement->execute([$slug]);
+
+        $product = $statement->fetch();
+        if ($product === false) {
+            return null;
+        }
+
+        $product['metadata'] = json_decode((string) $product['metadata'], true, flags: JSON_THROW_ON_ERROR);
+
+        return $product;
+    }
+
+    /** @return list<array<string, mixed>> */
+    public function all(?string $status = null): array
+    {
+        if ($status === null) {
+            return $this->db->query('SELECT * FROM products ORDER BY slug')->fetchAll();
+        }
+
+        $statement = $this->db->prepare('SELECT * FROM products WHERE status = ? ORDER BY slug');
+        $statement->execute([$status]);
+
+        return $statement->fetchAll();
+    }
+
+    public function isReservedSlug(string $slug): bool
+    {
+        return in_array($slug, self::RESERVED_SLUGS, true);
+    }
+
+    private function assertAvailableSlug(string $slug): void
+    {
+        if (!preg_match('/^[a-z0-9]+(?:-[a-z0-9]+)*$/D', $slug)) {
+            throw new DomainException('Slug must be lowercase letters, digits and hyphens.');
+        }
+        if ($this->isReservedSlug($slug)) {
+            throw new DomainException("Slug is reserved for application use: {$slug}");
+        }
+        if ($this->find($slug) !== null) {
+            throw new DomainException("Slug is already registered: {$slug}");
+        }
+    }
+}
