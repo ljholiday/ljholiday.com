@@ -24,6 +24,7 @@ use LjHoliday\App\Tasks\Handlers\AgentReasoningHandler;
 use LjHoliday\App\Tasks\Handlers\OwnerNotificationDailyHandler;
 use LjHoliday\App\Tasks\Handlers\OwnerNotificationImmediateHandler;
 use LjHoliday\App\Tasks\Handlers\OwnerNotificationSixHourlyHandler;
+use LjHoliday\App\Tasks\Dispatcher;
 use LjHoliday\App\Tasks\TaskQueue;
 
 /**
@@ -47,6 +48,7 @@ require __DIR__ . '/support.php';
 refuseInProduction($app);
 $pdo = $app->container()->get(PDO::class);
 acquireSharedTestLock($pdo);
+$ownerNotificationWatermark = ownerNotificationTaskWatermark($pdo);
 
 $failures = [];
 $check = static function (bool $condition, string $message) use (&$failures): void {
@@ -147,6 +149,86 @@ try {
     )->fetchColumn();
     $check($depletedLogAfterThird === $depletedLogAfter + 1, 'raising the ceiling to any new value resets the dedup and notifies again if still exhausted');
 
+    // --- 3b. An unconfigured AI provider is itself a notified, deduplicated owner-attention
+    // event, not a buried per-objective warning: UnavailableAiProvider::estimateMaxCostCents()
+    // throws before AgentService::act() ever reaches reserve(), so without this, the capital
+    // ceiling above could never be detected either while the provider is also unresolvable. A
+    // second AgentReasoningHandler is built here with a deliberately unconfigured ModelRouter
+    // in place of the container's (real, working) one -- everything else real and shared. ---
+    $unconfiguredTierConfig = [
+        'enabled' => false, 'provider' => '', 'name' => '',
+        'input_price_per_million' => 10.0, 'cached_input_price_per_million' => null, 'output_price_per_million' => 20.0,
+    ];
+    $brokenRouter = new \LjHoliday\App\Agent\ModelRouter([
+        'timeout_seconds' => 30,
+        'output_tokens' => 256,
+        'anthropic' => ['api_key' => '', 'base_url' => 'http://127.0.0.1:1'],
+        'openai' => ['api_key' => '', 'base_url' => 'http://127.0.0.1:1'],
+        'ollama' => ['url' => 'http://127.0.0.1:1'],
+        'tiers' => ['frontier' => $unconfiguredTierConfig, 'cheap' => $unconfiguredTierConfig, 'in_house' => $unconfiguredTierConfig],
+    ]);
+    $brokenAgentService = new \LjHoliday\App\Agent\AgentService(
+        $brokenRouter,
+        $proposals,
+        $app->container()->get(\LjHoliday\App\Agent\AgentActionExecutor::class),
+        $settings,
+        $activity,
+        $ledger,
+        $app->container()->get(\LjHoliday\App\Business\AdministrativeExpenseRepository::class),
+    );
+    $brokenReasoner = new AgentReasoningHandler(
+        $objectives,
+        $app->container()->get(\LjHoliday\App\Agent\OpportunityRepository::class),
+        $proposals,
+        $brokenAgentService,
+        $queue,
+        $activity,
+        $ledger,
+        $app->container()->get(\LjHoliday\App\Business\ProductRepository::class),
+        $app->container()->get(\LjHoliday\App\Agent\ProspectRepository::class),
+        $app->container()->get(\LjHoliday\App\Agent\ResearchEvidenceRepository::class),
+        $settings,
+    );
+
+    $originalProviderUnavailableNotified = $settings->get('provider_unavailable_notified');
+    $settings->set('provider_unavailable_notified', '0');
+    $pdo->prepare('UPDATE objectives SET last_reasoned_at = NULL WHERE id = ?')->execute([$objectiveId]);
+
+    $providerLogBefore = (int) $pdo->query(
+        "SELECT COUNT(*) FROM activity_log WHERE summary LIKE 'No AI reasoning provider is configured%'",
+    )->fetchColumn();
+    $brokenReasoner->handle([]);
+    $providerLogAfter = (int) $pdo->query(
+        "SELECT COUNT(*) FROM activity_log WHERE summary LIKE 'No AI reasoning provider is configured%'",
+    )->fetchColumn();
+    $check($providerLogAfter === $providerLogBefore + 1, 'an unconfigured provider notifies the owner once during scheduled reasoning');
+    $check($settings->get('provider_unavailable_notified') === '1', 'the provider-unavailable notice is flagged, for dedup');
+
+    $pdo->prepare('UPDATE objectives SET last_reasoned_at = NULL WHERE id = ?')->execute([$objectiveId]);
+    $brokenReasoner->handle([]);
+    $providerLogAfterSecond = (int) $pdo->query(
+        "SELECT COUNT(*) FROM activity_log WHERE summary LIKE 'No AI reasoning provider is configured%'",
+    )->fetchColumn();
+    $check($providerLogAfterSecond === $providerLogAfter, 'reasoning again while still unconfigured does not notify a second time (dedup)');
+
+    // Simulates the real clear-on-success path (exercised directly in AgentReasoningHandler's
+    // own try block, not reachable from here without a real provider) to confirm dedup keys
+    // off this flag and genuinely resets, rather than ever being a one-time, permanent notice.
+    $settings->set('provider_unavailable_notified', '0');
+    $pdo->prepare('UPDATE objectives SET last_reasoned_at = NULL WHERE id = ?')->execute([$objectiveId]);
+    $brokenReasoner->handle([]);
+    $providerLogAfterReset = (int) $pdo->query(
+        "SELECT COUNT(*) FROM activity_log WHERE summary LIKE 'No AI reasoning provider is configured%'",
+    )->fetchColumn();
+    $check($providerLogAfterReset === $providerLogAfter + 1, 'clearing the flag (as a real successful reasoning cycle does) lets a later outage notify again');
+
+    if ($originalProviderUnavailableNotified === null) {
+        $pdo->prepare("DELETE FROM operational_settings WHERE setting_key = 'provider_unavailable_notified'")->execute();
+    } else {
+        $settings->set('provider_unavailable_notified', $originalProviderUnavailableNotified);
+    }
+    $pdo->prepare("DELETE FROM activity_log WHERE summary LIKE 'No AI reasoning provider is configured%' AND occurred_at >= NOW() - INTERVAL 1 MINUTE")->execute();
+
     // --- 4. The three handlers actually compose and send real mail, to a local spool file,
     // using a directly-constructed OwnerNotificationService (not the container's, which has no
     // configured owner address in this environment) -- the same substitution pattern this
@@ -156,7 +238,7 @@ try {
 
     try {
         $testMailer = new Mailer(['mail_spool' => $spoolDir, 'mail_envelope_from' => '']);
-        $testNotifications = new OwnerNotificationService($testMailer, 'owner-test@example.com', 'info@ljholiday.com');
+        $testNotifications = new OwnerNotificationService($testMailer, $activity, 'owner-test@example.com', 'info@ljholiday.com');
 
         $immediateHandler = new OwnerNotificationImmediateHandler($testNotifications);
         $immediateHandler->handle(['summary' => "{$marker}: immediate test", 'level' => 'critical', 'category' => 'test']);
@@ -193,20 +275,81 @@ try {
         $check($tasksAfterDaily === $tasksBeforeDaily + 1, 'the daily handler re-enqueues its own next run');
 
         // --- 5. A blank owner address sends nothing and reports failure, never an exception ---
-        $unconfigured = new OwnerNotificationService($testMailer, '', 'info@ljholiday.com');
+        $unconfigured = new OwnerNotificationService($testMailer, $activity, '', 'info@ljholiday.com');
         $check($unconfigured->send('subject', 'body') === false, 'sending with no configured owner address returns false rather than throwing');
         $check(glob($spoolDir . '/*.eml') === [], 'nothing is sent when no owner address is configured');
     } finally {
         array_map('unlink', glob($spoolDir . '/*.eml') ?: []);
         rmdir($spoolDir);
     }
+
+    // --- 6. A failing transport never recurses. OwnerNotificationService::send() never lets
+    // Mailer's own exception escape, and records the failure without requiresOwnerAttention;
+    // and a real owner_notification.immediate task that fails permanently through Dispatcher,
+    // for any reason, never enqueues a successor of its own, which is Dispatcher's own
+    // structural guard (never conditioned on which handler or failure reason). ---
+    $brokenMailer = new Mailer(['mail_spool' => '/nonexistent-ljholiday-owner-notification-test-spool', 'mail_envelope_from' => '']);
+    $brokenNotifications = new OwnerNotificationService($brokenMailer, $activity, 'owner-test@example.com', 'info@ljholiday.com');
+
+    $ownerLogBefore = (int) $pdo->query(
+        "SELECT COUNT(*) FROM activity_log WHERE category = 'system' AND summary LIKE 'Owner notification%could not be sent%'",
+    )->fetchColumn();
+    $immediateTaskCountBefore = (int) $pdo->query("SELECT COUNT(*) FROM tasks WHERE task_type = 'owner_notification.immediate'")->fetchColumn();
+
+    $sentDuringFailure = $brokenNotifications->send("{$marker}: transport failure test", 'body');
+    $check($sentDuringFailure === false, 'a broken transport makes send() return false rather than throwing');
+
+    $ownerLogAfter = (int) $pdo->query(
+        "SELECT COUNT(*) FROM activity_log WHERE category = 'system' AND summary LIKE 'Owner notification%could not be sent%'",
+    )->fetchColumn();
+    $check($ownerLogAfter === $ownerLogBefore + 1, 'a broken transport is recorded in the activity log');
+
+    $immediateTaskCountAfter = (int) $pdo->query("SELECT COUNT(*) FROM tasks WHERE task_type = 'owner_notification.immediate'")->fetchColumn();
+    $check($immediateTaskCountAfter === $immediateTaskCountBefore, 'a broken transport never enqueues another owner notification task -- no recursion at the service level');
+
+    // Full integration, via Dispatcher's own structural guard rather than the service's: a
+    // real owner_notification.immediate task that fails permanently for a reason that has
+    // nothing to do with the mail transport (OwnerNotificationService::send() already never
+    // throws, per above) must still never enqueue a successor. Dispatcher's guard is keyed on
+    // the task type alone, not on why it failed -- a deliberately-throwing handler stands in
+    // for any such reason, a bug in the handler's own logic included.
+    $throwingHandler = new class implements \LjHoliday\App\Tasks\TaskHandler {
+        public function type(): string
+        {
+            return 'owner_notification.immediate';
+        }
+
+        public function handle(array $payload): void
+        {
+            throw new \RuntimeException('forced test failure, unrelated to the mail transport');
+        }
+    };
+    $failingTaskId = $queue->enqueue('owner_notification.immediate', ['summary' => "{$marker}: dispatcher recursion test"], 'fulfillment');
+    $pdo->prepare('UPDATE tasks SET max_attempts = 1 WHERE id = ?')->execute([$failingTaskId]);
+
+    $dispatcher = new Dispatcher($pdo, $queue, $settings, $activity, ['owner_notification.immediate' => $throwingHandler]);
+    $immediateTaskCountBeforeDispatch = (int) $pdo->query("SELECT COUNT(*) FROM tasks WHERE task_type = 'owner_notification.immediate'")->fetchColumn();
+    $dispatcher->run();
+
+    $failingTaskStatus = $pdo->prepare('SELECT status FROM tasks WHERE id = ?');
+    $failingTaskStatus->execute([$failingTaskId]);
+    $check($failingTaskStatus->fetchColumn() === 'failed', 'the forced-failing task is itself correctly marked failed');
+
+    $immediateTaskCountAfterDispatch = (int) $pdo->query("SELECT COUNT(*) FROM tasks WHERE task_type = 'owner_notification.immediate'")->fetchColumn();
+    $check($immediateTaskCountAfterDispatch === $immediateTaskCountBeforeDispatch, 'a permanently-failed owner_notification task enqueues no successor through the real Dispatcher');
 } finally {
     foreach ($createdObjectiveIds as $id) {
         $pdo->prepare('DELETE FROM objectives WHERE id = ?')->execute([$id]);
     }
-    $pdo->prepare("DELETE FROM activity_log WHERE summary LIKE ?")->execute([$marker . '%']);
-    $pdo->prepare("DELETE FROM tasks WHERE task_type = 'owner_notification.immediate' AND payload LIKE ?")->execute(['%' . $marker . '%']);
+    $pdo->prepare("DELETE FROM activity_log WHERE summary LIKE ?")->execute(['%' . $marker . '%']);
     $pdo->prepare("DELETE FROM activity_log WHERE summary LIKE 'Operating capital is depleted%' AND occurred_at >= NOW() - INTERVAL 1 MINUTE")->execute();
+    if (isset($failingTaskId)) {
+        $pdo->prepare("DELETE FROM activity_log WHERE subject_type = 'task' AND subject_id = ?")->execute([(string) $failingTaskId]);
+    }
+    // Every owner_notification.* row this run created, whatever it was for -- the real
+    // six-hourly/daily handlers were called directly above and re-enqueue their own next run
+    // each time, which the narrower marker-based deletes above never touched.
+    sweepOwnerNotificationTasksSince($pdo, $ownerNotificationWatermark);
     $settings->set('total_operating_capital_cents', $originalTotalCapital);
     $settings->set('ai_daily_budget_cents', $originalDailyBudget);
     if ($originalSuspended) {
