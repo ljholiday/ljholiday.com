@@ -282,6 +282,13 @@ start spending, start publishing) only they can make.
 - [ ] **Backups.** A `backups/` directory (or equivalent) outside the web
   root, writable by the deployment user, with the dump command in Section 3
   actually run before every migration.
+- [ ] **Autonomous business operations.** No credential or configuration
+  of its own — `bin/console resume` is the owner's standing decision that
+  `agent.reason` and agent-initiated `outreach` may run at all, on top of
+  whichever individual capabilities above are separately on. Nothing above
+  requires it (every capability can be provisioned, and even verified,
+  while still suspended); it is the last switch, flipped only once the
+  owner is satisfied with everything already turned on.
 
 ## 9. Stripe restricted key permissions
 
