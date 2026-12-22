@@ -115,6 +115,7 @@ $cleanupData = static function () use ($pdo, $buyerEmail, $bounceTargetEmail, $s
         $pdo->prepare("DELETE FROM contacts WHERE id IN ({$placeholders})")->execute($ids);
     }
     $pdo->prepare('DELETE FROM suppressions WHERE email IN (?, ?)')->execute([$buyerEmail, $bounceTargetEmail]);
+    $pdo->prepare("DELETE FROM activity_log WHERE summary LIKE '%test-phase3.example%'")->execute();
     array_map('unlink', glob($spoolDir . '/*') ?: []);
 };
 $cleanup = static function () use ($cleanupData, $spoolDir, $imapDir, $imapProcess): void {

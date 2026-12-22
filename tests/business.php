@@ -14,8 +14,10 @@ use LjHoliday\App\Business\OperationalSettings;
 use LjHoliday\App\Business\ProductRepository;
 use LjHoliday\App\Database\Migrator;
 use LjHoliday\App\Tasks\Dispatcher;
+use LjHoliday\App\Tasks\Handlers\AgentReasoningHandler;
 use LjHoliday\App\Tasks\Handlers\IngestMailHandler;
 use LjHoliday\App\Tasks\Handlers\ReconcileOrdersHandler;
+use LjHoliday\App\Tasks\Handlers\ReconcileShelfpressHandler;
 use LjHoliday\App\Tasks\Handlers\SendOutboundMailHandler;
 use LjHoliday\App\Tasks\TaskHandler;
 use LjHoliday\App\Tasks\TaskQueue;
@@ -123,6 +125,8 @@ try {
     $reconcileHandler = $app->container()->get(ReconcileOrdersHandler::class);
     $sendMailHandler = $app->container()->get(SendOutboundMailHandler::class);
     $ingestMailHandler = $app->container()->get(IngestMailHandler::class);
+    $shelfpressHandler = $app->container()->get(ReconcileShelfpressHandler::class);
+    $agentReasoningHandler = $app->container()->get(AgentReasoningHandler::class);
     $myTasks = static fn (?string $status = null) => array_values(array_filter(
         $queue->all($status),
         static fn (array $t) => in_array($t['task_type'], [$taskOkType, $taskFailType], true),
@@ -134,6 +138,8 @@ try {
         $reconcileHandler->type() => $reconcileHandler,
         $sendMailHandler->type() => $sendMailHandler,
         $ingestMailHandler->type() => $ingestMailHandler,
+        $shelfpressHandler->type() => $shelfpressHandler,
+        $agentReasoningHandler->type() => $agentReasoningHandler,
     ]);
     $dispatcher->run();
     $check($okHandler->calls === 1, 'the matching handler is invoked exactly once');

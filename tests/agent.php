@@ -122,6 +122,14 @@ $cleanupData = static function () use ($pdo, $taskType, $respondentEmail, $other
     $pdo->prepare("DELETE FROM opportunities WHERE description LIKE 'test-phase4-objective%' OR objective_id IN (SELECT id FROM objectives WHERE description LIKE 'test-phase4-objective%')")->execute();
     $pdo->prepare("DELETE FROM objectives WHERE description LIKE 'test-phase4-objective%'")->execute();
 
+    // Calling the handler directly (not through a claimed Dispatcher run) enqueues its next run
+    // each time without ever consuming a prior one; collapse back to the single pending row the
+    // self-perpetuating invariant expects, rather than leaving duplicates in the real queue.
+    $keepId = $pdo->query("SELECT MAX(id) FROM tasks WHERE task_type = 'agent.reason' AND status = 'pending'")->fetchColumn();
+    if ($keepId !== false && $keepId !== null) {
+        $pdo->prepare("DELETE FROM tasks WHERE task_type = 'agent.reason' AND status = 'pending' AND id != ?")->execute([$keepId]);
+    }
+
     $contactIds = $pdo->prepare('SELECT id FROM contacts WHERE email IN (?, ?, ?)');
     $contactIds->execute([$respondentEmail, $otherEmail, $leadEmail]);
     $ids = $contactIds->fetchAll(PDO::FETCH_COLUMN);
