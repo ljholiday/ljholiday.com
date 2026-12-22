@@ -75,6 +75,7 @@ $app->container()->singleton(Mailer::class, new Mailer($config['communications']
 $app->container()->bind(OwnerNotificationService::class, static function (Container $c) use ($config): OwnerNotificationService {
     return new OwnerNotificationService(
         $c->get(Mailer::class),
+        $c->get(ActivityLog::class),
         $config['communications']['owner_notification_email'],
         $config['communications']['identities']['info'],
     );

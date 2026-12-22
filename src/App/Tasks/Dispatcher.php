@@ -98,6 +98,13 @@ final class Dispatcher
         $attempts = (int) $task['attempts'] + 1;
         $maxAttempts = (int) $task['max_attempts'];
         $handler = $this->handlers[$type] ?? null;
+        // A failed owner-notification task must never itself trigger another owner
+        // notification: requiresOwnerAttention=true is exactly what enqueues one
+        // (ActivityLog::record()), and a notification task that keeps failing for any reason
+        // -- a broken mail transport, a bug in the handler itself, a missing registration --
+        // would otherwise recurse without bound. Its failure is still recorded and visible in
+        // the activity log either way; it simply never re-triggers this same mechanism.
+        $isOwnerNotification = str_starts_with($type, 'owner_notification.');
 
         if ($handler === null) {
             $this->queue->retryOrFail($id, $maxAttempts, $maxAttempts, "No handler registered for task type: {$type}");
@@ -107,7 +114,7 @@ final class Dispatcher
                 subjectType: 'task',
                 subjectId: (string) $id,
                 level: 'error',
-                requiresOwnerAttention: true,
+                requiresOwnerAttention: !$isOwnerNotification,
             );
 
             return false;
@@ -130,7 +137,7 @@ final class Dispatcher
                 subjectId: (string) $id,
                 level: $willRetry ? 'warning' : 'error',
                 detail: ['error' => $error->getMessage()],
-                requiresOwnerAttention: !$willRetry,
+                requiresOwnerAttention: !$willRetry && !$isOwnerNotification,
             );
 
             return false;
