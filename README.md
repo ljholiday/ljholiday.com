@@ -16,6 +16,7 @@ php bin/console migrate:up
 composer test
 composer test:business
 composer test:commerce
+composer test:communications
 ```
 
 The web document root must be `public/`. Application routes live in `routes/web.php`.
@@ -29,6 +30,7 @@ The web document root must be `public/`. Application routes live in `routes/web.
   - `src/App/Business/` — the product registry, transaction ledger, activity log and operational settings.
   - `src/App/Tasks/` — the persistent task queue and its dispatcher.
   - `src/App/Commerce/` — Stripe Checkout, order fulfillment and refund/dispute handling.
+  - `src/App/Communications/` — the shared `sales@`/`support@`/`info@` mailbox: IMAP ingestion, outbound mail, conversation threading and suppression.
 - `config/config.php` is the only code that reads deployment environment values.
 - `templates/` contains server-rendered views.
 - `migrations/` holds numbered, checksummed SQL files applied by `bin/console migrate:up`.
@@ -78,6 +80,32 @@ to `/buy/{slug}`.
 - `composer test:commerce` runs the full Checkout → fulfillment → webhook →
   refund → download cycle against a loopback Stripe fixture
   (`tests/fixtures/stripe-server.php`); it never touches a real Stripe account.
+
+## Communications (Phase 3)
+
+The three identities share one business mailbox; recipient identity is
+resolved per message, not per connection.
+
+- `IngestMailHandler` (`email.ingest`) is a self-perpetuating task, the same
+  pattern as `orders.reconcile`: it polls the mailbox, threads and records
+  each new message under `sales`/`support`/`info` by who it was addressed
+  to, and folds bounce notifications back onto the outbound message they
+  report on, suppressing that recipient. `ImapClient` speaks IMAP4rev1
+  directly over a socket rather than depending on PHP's deprecated `imap`
+  extension.
+- `OutboundMessageService::compose()` is the only path allowed to originate
+  outbound mail: it refuses a disabled environment, an unknown identity or a
+  suppressed recipient, then records and queues the message for
+  `SendOutboundMailHandler` (`email.outbound`) to deliver with the task
+  queue's normal retry and backoff.
+- `bin/console mail:send IDENTITY TO SUBJECT BODY`,
+  `bin/console conversations:list [identity]`,
+  `bin/console suppressions:list|add|remove`.
+- `composer test:communications` runs composition, delivery, reply
+  threading, inbound ingestion, duplicate prevention, bounce correlation and
+  outbound authorization against a local mail-spool fixture and a loopback
+  IMAP fixture (`tests/fixtures/imap-server.php`); no network access or real
+  mailbox credentials are used.
 
 ## Adding a page
 

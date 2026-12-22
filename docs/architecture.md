@@ -86,14 +86,57 @@ real Stripe account are used. Blocked only on a restricted Stripe API key, a
 webhook signing secret, and at least one real test-mode Price ID to register
 an actual LJHoliday product with.
 
-## Phase 3 — Communications
+## Phase 3 — Communications (implemented)
 
-IMAP ingestion and SMTP delivery for `sales@`, `support@` and `info@`, each
-its own conversation thread with customer history, duplicate/bounce/
-suppression handling, and an audit trail in `activity_log`. Needs a dedicated
-mailbox receiving copies of the existing forwards; the owner's personal inbox
-is never touched. Incoming mail is untrusted data: it can create a task or an
-activity-log entry, never grant authority.
+- `contacts`, `conversations`, `messages`, `suppressions` tables (migration
+  003). A conversation's `thread_key` anchors on the root Message-ID of its
+  References chain (falling back to its own id for a brand-new thread, then
+  to a normalized subject only if no id exists at all), so a reply always
+  lands in the same conversation whichever side sent the message it replies
+  to (`ConversationRepository::threadKeyFor()`).
+- `ImapClient` — a minimal IMAP4rev1 client written directly over a TLS
+  socket rather than PHP's `imap` extension, which is deprecated, often
+  absent on shared hosting, and not present in this development
+  environment either. Just enough of the protocol to log in, select a
+  mailbox, search for unseen mail, fetch one whole message and mark it seen.
+- `MessageParser` — turns a raw RFC 822 email into headers, a decoded
+  text/plain body and threading fields (Message-ID, In-Reply-To,
+  References). Attachments and other MIME parts are not business
+  correspondence content and are not extracted.
+- `IdentityResolver` — resolves which of `sales@`/`support@`/`info@` a
+  message was addressed to from `Delivered-To`/`X-Original-To`/`To`,
+  defaulting to `info` for anything unmatched.
+- `IngestMailHandler` (`email.ingest`) — a self-perpetuating Phase 1 task,
+  the same pattern as `orders.reconcile`: polls the shared business mailbox,
+  threads and records each new message (`messages.message_id` is unique, so
+  a message already seen is always a no-op), and folds bounce notifications
+  back onto the outbound message they report on by matching a quoted
+  Message-ID in the bounce body, suppressing that recipient. A message
+  addressed to an unrecognized identity is not dropped; it is recorded under
+  `info` for a human to redirect. No reply is ever generated automatically;
+  Phase 3 records and threads, later phases decide what to say.
+- `Mailer` — the same `mail()`/local-spool transport Shelfpress's
+  `DeliveryMail` uses, generalized to send from any of the three identities
+  and to carry `Message-ID`/`In-Reply-To` for threading.
+- `OutboundMessageService` — the only path allowed to originate outbound
+  correspondence: refuses a disabled environment, an unknown identity or a
+  suppressed recipient before a message row ever exists, then records it and
+  queues `SendOutboundMailHandler` (`email.outbound`) for delivery with the
+  same retry/backoff as any other Phase 1 task.
+- `bin/console mail:send`, `conversations:list`, `suppressions:list|add|remove`.
+  `queue:work` also runs `email.outbound` and `email.ingest`; `preflight`
+  additionally checks the communications tables and, when
+  `OUTBOUND_MAIL_ENABLED` is set, that mail is actually deliverable.
+
+Tested by `composer test:communications` against a local mail-spool fixture
+standing in for `mail()` and a loopback IMAP fixture
+(`tests/fixtures/imap-server.php`) standing in for the business mailbox — no
+network access and no real credentials. Covers composition and delivery,
+reply threading, inbound ingestion and conversation threading, duplicate
+prevention, bounce correlation and suppression, and outbound authorization.
+Blocked only on the dedicated business mailbox itself: until its IMAP/SMTP
+credentials are provisioned, `IMAP_HOST` stays blank and `email.ingest` runs
+as a harmless no-op on its normal schedule.
 
 ## Phase 4 — Autonomous agent
 
