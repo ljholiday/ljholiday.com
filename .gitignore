@@ -2,4 +2,7 @@
 /.phpunit.cache/
 /storage/logs/*.log
 !/storage/logs/.gitkeep
+private/
+public/favicon.ico
+public/robots.txt
 
