@@ -541,7 +541,7 @@ gates, and `StripeGateway`'s live/test-mode enforcement) and by
 A private, single-owner login at `/admin/login`, gating every `/admin*`
 route, and a dashboard at `/admin` with five sections: Financials,
 Activity, Commerce, Infrastructure, and Controls. The owner
-email-notification system is separate, later work.
+email-notification system is Phase 9, below.
 
 - **Isolation.** `AdminAuthMiddleware` is the application's one piece of
   global middleware (`Application::middleware()`, previously unused). It
@@ -612,6 +612,90 @@ resume, a real numeric budget saved and a non-numeric one ignored,
 objective creation and update, and an invalid status value refused
 without corrupting the row — restoring whatever the installation's own
 suspended/budget state was beforehand.
+
+## Phase 9 — Owner reporting (implemented)
+
+Automatic email notifications, independent of ChatGPT or the coding agent:
+every six hours (commercial progress and expenditure), daily (a financial
+and operational summary), and immediately for a first sale, a critical
+failure, depleted operating capital, or anything else already marked as
+needing owner attention.
+
+- **Transport.** `OwnerNotificationService::send()` composes a message and
+  calls `Mailer::send()` directly — the same transport the business's own
+  correspondence uses, but bypassing `OutboundMessageService` entirely.
+  This is a deliberate choice: owner reporting is operational visibility,
+  not autonomous business activity, so it must work regardless of
+  suspension or `OUTBOUND_MAIL_ENABLED`. A blank or invalid
+  `OWNER_NOTIFICATION_EMAIL` makes `send()` return `false` silently, never
+  throw — every caller stays safe whether or not the address has been
+  provisioned yet.
+- **Immediate notifications, centralized.** Rather than instrument every
+  call site that already decides something needs the owner's attention,
+  `ActivityLog::record()` itself now enqueues an `owner_notification.immediate`
+  task (category `fulfillment`) whenever `requiresOwnerAttention` is true.
+  Every existing caller — an uncertain or failed provider call
+  (`AgentService`), a task's final failure after exhausting retries
+  (`Dispatcher`), an inbound-mail processing problem (`IngestMailHandler`),
+  a Stripe webhook failure (`StripeWebhookController`) — now notifies the
+  owner with no change of its own. Two new callers were added for this
+  phase: the first paying customer, detected in
+  `FulfillmentService::fulfillFromSession()` via
+  `LedgerRepository::isFirstEverRevenue()` (true exactly when the entry
+  just recorded was the only revenue row in the table); and the total
+  operating-capital ceiling being found exhausted during scheduled
+  reasoning, detected in `AgentReasoningHandler`'s existing
+  `catch (DomainException)` block by checking the exception's message for
+  the total-capital wording specifically (never the routine, expected
+  daily-budget refusal, and never a suspension refusal).
+- **Capital-depletion dedup.** Reasoning that finds capital exhausted
+  notifies once per distinct ceiling value, not once per cycle: it records
+  the ceiling it last notified about in `operational_settings` under
+  `capital_depleted_notified_for`, and only notifies again once the owner
+  changes `total_operating_capital_cents` to any other value — raising the
+  ceiling to let the agent keep working requires no separate
+  acknowledgment step anywhere a budget can be changed.
+- **Scheduled reports.** `owner_notification.six_hourly` and
+  `owner_notification.daily` are self-perpetuating recurring tasks, seeded
+  once by migration 014, same pattern as `agent.reason` and
+  `orders.reconcile`. Both are category `fulfillment` — a deliberate
+  semantic extension of that category beyond pure order fulfillment:
+  visibility into the business's state is exactly what the owner needs
+  while deciding whether to resume, not a commercial decision suspension
+  should block. The six-hourly report mirrors `agent:report`'s own
+  operating-capital formula (duplicated, not abstracted, consistent with
+  this codebase's existing triplication of that exact formula); the daily
+  report covers ledger totals overall and by product, queue health by
+  status, and anything still awaiting owner attention in `activity_log`.
+- **Manual verification.** `bin/console owner_notification:test` sends one
+  real test email through the same path, so the owner can confirm
+  `OWNER_NOTIFICATION_EMAIL` is reachable without waiting for a scheduled
+  report or a real event.
+- **Known trade-off.** Any existing test that exercises a
+  `requiresOwnerAttention: true` code path now also leaves an
+  `owner_notification.immediate` row pending in the shared `tasks` table.
+  This is harmless today — local development's `OWNER_NOTIFICATION_EMAIL`
+  stays unconfigured, so the handler's `send()` call silently no-ops when a
+  real `queue:work` run eventually claims that row — but it means safety
+  here rests on that address staying unconfigured in this environment,
+  not on any cleanup of test-origin rows. Consistent with this codebase's
+  existing norm of never scrubbing historical `tasks`/`activity_log` rows
+  across repeated test runs, no retrofit was made to every existing test
+  file that touches a `requiresOwnerAttention: true` path.
+
+Tested by `composer test:owner-notifications`: `ActivityLog`'s auto-enqueue
+(and that a routine entry enqueues nothing), the capital-depletion
+notification and its dedup across three distinct ceiling values (via a
+real `AgentReasoningHandler` run — the reasoning-provider client is
+configured against an unreachable address purely so `ModelRouter::clientFor()`
+can resolve one at all; `reserve()`'s budget check still refuses before
+that client's `propose()` is ever called), all three handlers actually
+composing and sending mail to a local spool file and the six-hourly/daily
+handlers re-enqueueing their own next run, and that a blank owner address
+sends nothing. `isFirstEverRevenue()` is checked only for consistency with
+the real row count, never forced true: this shared development database
+already has real revenue history from other suites, and the "first sale"
+trigger cannot be honestly exercised without destroying that history.
 
 ## Operating authority
 

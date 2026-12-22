@@ -22,6 +22,7 @@ composer test:model-router
 composer test:administrative-expenses
 composer test:admin-auth
 composer test:admin-dashboard
+composer test:owner-notifications
 composer test:shelfpress
 composer test:e2e
 ```
@@ -272,6 +273,54 @@ own `$context` — the model drafts content, never picks who it goes to.
   login, CSRF-token rotation, logout, and idle-session expiration; the
   second covers every section rendering real data and every control
   action actually changing the real database.
+
+## Owner reporting
+
+- `OwnerNotificationService` emails `OWNER_NOTIFICATION_EMAIL` through the
+  same `Mailer` the business's own correspondence uses, bypassing
+  `OutboundMessageService` entirely: this is operational visibility, not
+  autonomous business activity, so it works regardless of suspension or
+  `OUTBOUND_MAIL_ENABLED`. A blank or invalid owner address makes `send()`
+  return `false` silently — not an error — so every call site stays safe
+  before the address is ever provisioned.
+- `ActivityLog::record()` enqueues an `owner_notification.immediate` task
+  (category `fulfillment`, so it is not blocked by suspension) whenever
+  `requiresOwnerAttention` is true, with no change needed at any of its
+  existing call sites: a provider call with no response, a task's final
+  failure after exhausting retries, an inbound-mail processing problem, a
+  Stripe webhook failure, a first paying customer
+  (`FulfillmentService::fulfillFromSession()`, via
+  `LedgerRepository::isFirstEverRevenue()`), and the total operating-capital
+  ceiling being found exhausted during scheduled reasoning
+  (`AgentReasoningHandler`) all now notify the owner immediately, through
+  one centralized hook.
+- The capital-depletion notification fires once per distinct ceiling value,
+  not once per reasoning cycle that finds it still exhausted: it records
+  the ceiling value it last notified about (`capital_depleted_notified_for`)
+  and only notifies again once the owner changes
+  `total_operating_capital_cents` to anything else — raising it to let the
+  agent keep working requires no separate acknowledgment step.
+- `owner_notification.six_hourly` ("commercial progress and expenditure")
+  and `owner_notification.daily` ("financial and operational summary") are
+  self-perpetuating recurring tasks, seeded once by migration, same pattern
+  as `agent.reason` and `orders.reconcile` — both category `fulfillment`, so
+  the owner keeps getting visibility into the business's state even while
+  it is suspended, which is exactly when that visibility matters most for
+  deciding whether to resume.
+- `bin/console owner_notification:test` sends one real test email through
+  the same path, so the owner can confirm `OWNER_NOTIFICATION_EMAIL` is
+  reachable without waiting for a scheduled report or a real event.
+- `composer test:owner-notifications` covers the `ActivityLog` auto-enqueue
+  (and that a routine entry enqueues nothing), the capital-depletion
+  notification and its dedup (via a real `AgentReasoningHandler` run, with
+  the reasoning-provider client configured against an unreachable address
+  since `reserve()`'s budget check is refused before any provider is ever
+  contacted), all three handlers actually composing and sending mail to a
+  local spool file, and that a blank owner address sends nothing. The
+  "first sale" trigger is not exercised there, since this shared
+  development database already has real revenue history and
+  `isFirstEverRevenue()` cannot be honestly forced true without destroying
+  it — only checked for consistency with the real count.
 
 ## Commercial research and customer acquisition
 

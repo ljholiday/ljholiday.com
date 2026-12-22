@@ -154,9 +154,12 @@ backup, never a live edit to the running database.
 
 `bin/console queue:work` is the single cron entry point — it drains every
 scheduled task (`agent.reason`, `email.ingest`, `email.outbound`,
-`orders.reconcile`, `shelfpress.reconcile`), each self-perpetuating on its
-own schedule. The dispatcher takes a MariaDB named lock, so overlapping
-cron invocations are always safe no-ops, never a race:
+`orders.reconcile`, `shelfpress.reconcile`,
+`owner_notification.six_hourly`, `owner_notification.daily`,
+`owner_notification.immediate`), each self-perpetuating (or, for the
+immediate notification, one-shot) on its own schedule. The dispatcher
+takes a MariaDB named lock, so overlapping cron invocations are always
+safe no-ops, never a race:
 
 ```cron
 */15 * * * * cd /path/to/ljholiday.com && php bin/console queue:work >> storage/logs/cron.log 2>&1
@@ -314,6 +317,12 @@ start spending, start publishing) only they can make.
   else to provision — session, CSRF, rate limiting and expiration are all
   already in place and need no credential of their own. Leave it blank to
   keep the dashboard unreachable.
+- [ ] **Owner reporting:** the owner's own real email address set as
+  `OWNER_NOTIFICATION_EMAIL`. Leave it blank to receive no six-hourly,
+  daily or immediate reports yet — every call site already fails closed
+  (silently skips sending) rather than erroring while it is unset. Once
+  set, run `bin/console owner_notification:test` to confirm delivery
+  before relying on it.
 - [ ] **Backups.** A `backups/` directory (or equivalent) outside the web
   root, writable by the deployment user, with the dump command in Section 3
   actually run before every migration.
