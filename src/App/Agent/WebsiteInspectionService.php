@@ -40,7 +40,7 @@ final class WebsiteInspectionService
 
         $dailyBudgetCents = (float) $this->settings->get('ai_daily_budget_cents', '0');
         $totalCapitalCents = (float) $this->settings->get('total_operating_capital_cents', '0');
-        $ledgerExpenseCents = (float) $this->ledger->totalsExcludingSource('shelfpress')['expense_cents'];
+        $ledgerExpenseCents = (float) $this->ledger->totalsExcludingSources(['shelfpress', 'provenance_disclosure'])['expense_cents'];
         $administrativeCostCents = $this->administrativeExpenses->totalCents();
         $taskContext = ['url' => $url, 'target' => $target, 'objective_id' => $objectiveId];
 

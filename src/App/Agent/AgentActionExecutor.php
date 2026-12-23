@@ -5,13 +5,20 @@ declare(strict_types=1);
 namespace LjHoliday\App\Agent;
 
 use DomainException;
+use LjHoliday\App\Acquisition\PublicationService;
+use LjHoliday\App\Acquisition\SocialListeningService;
 use LjHoliday\App\Agent\Artifacts\ArtifactFormatClaimDetector;
 use LjHoliday\App\Agent\Artifacts\ArtifactGeneratorRegistry;
 use LjHoliday\App\Business\ActivityLog;
+use LjHoliday\App\Business\BusinessRepository;
+use LjHoliday\App\Business\CampaignRepository;
+use LjHoliday\App\Business\CommunityRepository;
+use LjHoliday\App\Business\DiscoveryRepository;
 use LjHoliday\App\Business\EngineeringTicketRepository;
 use LjHoliday\App\Business\OperationalSettings;
 use LjHoliday\App\Business\ProductPresentationRepository;
 use LjHoliday\App\Business\ProductRepository;
+use LjHoliday\App\Business\ReferralRepository;
 use LjHoliday\App\Business\SitePageRepository;
 use LjHoliday\App\Business\SiteRepository;
 use LjHoliday\App\Commerce\StripeProductService;
@@ -47,7 +54,21 @@ final class AgentActionExecutor
         'update_product_presentation',
         'revert_product_presentation',
         'report_technical_limitation',
+        'run_social_listening',
+        'evaluate_discovery',
+        'record_community_intelligence',
+        'create_referral_link',
+        'create_campaign',
+        'update_campaign_strategy',
+        'activate_campaign',
+        'pause_campaign',
+        'terminate_campaign',
+        'evaluate_campaign',
+        'publish_social_content',
+        'respond_to_discovery',
     ];
+
+    private const CAMPAIGN_EVALUATION_DECISIONS = ['continue', 'adjust', 'expand', 'terminate'];
 
     private const PRODUCT_TYPES = ['page', 'redirect', 'digital'];
     private const INSPECTION_TARGETS = ['self', 'competitor'];
@@ -73,6 +94,13 @@ final class AgentActionExecutor
         private readonly ProductPresentationRepository $productPresentations,
         private readonly ProductPresentationValidator $productPresentationValidator,
         private readonly EngineeringTicketRepository $engineeringTickets,
+        private readonly SocialListeningService $socialListening,
+        private readonly DiscoveryRepository $discoveries,
+        private readonly CommunityRepository $communities,
+        private readonly BusinessRepository $businesses,
+        private readonly CampaignRepository $campaigns,
+        private readonly PublicationService $publications,
+        private readonly ReferralRepository $referrals,
     ) {
     }
 
@@ -112,6 +140,18 @@ final class AgentActionExecutor
             'update_product_presentation' => $this->executeUpdateProductPresentation($payload),
             'revert_product_presentation' => $this->executeRevertProductPresentation($payload),
             'report_technical_limitation' => $this->executeReportTechnicalLimitation($payload),
+            'run_social_listening' => $this->executeRunSocialListening($payload),
+            'evaluate_discovery' => $this->executeEvaluateDiscovery($payload),
+            'record_community_intelligence' => $this->executeRecordCommunityIntelligence($payload),
+            'create_referral_link' => $this->executeCreateReferralLink($payload),
+            'create_campaign' => $this->executeCreateCampaign($payload),
+            'update_campaign_strategy' => $this->executeUpdateCampaignStrategy($payload),
+            'activate_campaign' => $this->executeActivateCampaign($payload),
+            'pause_campaign' => $this->executePauseCampaign($payload),
+            'terminate_campaign' => $this->executeTerminateCampaign($payload),
+            'evaluate_campaign' => $this->executeEvaluateCampaign($payload),
+            'publish_social_content' => $this->executePublishSocialContent($payload),
+            'respond_to_discovery' => $this->executeRespondToDiscovery($payload),
             default => throw new DomainException("Unknown agent action type: {$actionType}"),
         };
     }
@@ -724,5 +764,297 @@ final class AgentActionExecutor
                 ? "Reported a technical limitation (ticket #{$ticket['id']}): {$description}"
                 : "Technical limitation already on file as open ticket #{$ticket['id']}: {$description}",
         );
+    }
+
+    /**
+     * The model refines what to search for and, optionally, which single platform to restrict
+     * it to; SocialListeningService itself resolves which accounts are actually active and
+     * search-capable, enforces social_listening_enabled, and reserves each call's cost against
+     * the operating budget -- none of that is something this payload can override.
+     *
+     * @param array<string, mixed> $payload
+     */
+    private function executeRunSocialListening(array $payload): void
+    {
+        $businessId = (int) ($payload['business_id'] ?? 0);
+        $query = trim((string) ($payload['query'] ?? ''));
+        if ($businessId <= 0 || $query === '') {
+            throw new DomainException('Social listening needs a business_id and a non-empty query.');
+        }
+        if ($this->businesses->findById($businessId) === null) {
+            throw new DomainException("Business {$businessId} does not exist.");
+        }
+
+        $objectiveId = $payload['objective_id'] ?? null;
+        if ($objectiveId !== null) {
+            $objectiveId = (int) $objectiveId;
+            $objective = $this->objectives->find($objectiveId);
+            if ($objective === null) {
+                throw new DomainException("Objective {$objectiveId} does not exist.");
+            }
+            if ((int) $objective['business_id'] !== $businessId) {
+                throw new DomainException("Objective {$objectiveId} belongs to a different business than {$businessId}.");
+            }
+        }
+
+        $platformKey = isset($payload['platform_key']) ? (string) $payload['platform_key'] : null;
+        $limit = isset($payload['limit']) ? max(1, min((int) $payload['limit'], 50)) : 20;
+
+        $newCount = $this->socialListening->listen($businessId, $objectiveId, $query, $platformKey, $limit);
+        $this->activity->record(category: 'agent', summary: "Social listening for \"{$query}\" found {$newCount} new discoverie(s).");
+    }
+
+    /**
+     * Evaluating a discovery mirrors evaluate_opportunity's own evidence-gating in spirit: the
+     * discovery's own captured post content (already on file, never re-fetched here) is the
+     * evidence, and a discovery can only be evaluated once -- DiscoveryRepository::evaluate()
+     * enforces status='new' at the database level, not as a judgment call made here.
+     *
+     * @param array<string, mixed> $payload
+     */
+    private function executeEvaluateDiscovery(array $payload): void
+    {
+        $discoveryId = (int) ($payload['discovery_id'] ?? 0);
+        $commercialRelevance = (string) ($payload['commercial_relevance'] ?? '');
+        $purchaseIntent = (string) ($payload['purchase_intent'] ?? '');
+        $applicableRules = trim((string) ($payload['applicable_rules'] ?? ''));
+        $potentialResponse = trim((string) ($payload['potential_response'] ?? ''));
+        if ($discoveryId <= 0) {
+            throw new DomainException('Evaluating a discovery needs a discovery_id.');
+        }
+        if ($this->discoveries->find($discoveryId) === null) {
+            throw new DomainException("Discovery {$discoveryId} does not exist.");
+        }
+
+        $this->discoveries->evaluate($discoveryId, $commercialRelevance, $purchaseIntent, $applicableRules, $potentialResponse);
+        $this->activity->record(category: 'agent', summary: "Evaluated discovery #{$discoveryId}: relevance={$commercialRelevance}, intent={$purchaseIntent}.");
+    }
+
+    /**
+     * What the agent has learned about a community's own participation requirements, so a
+     * later respond_to_discovery/publish_social_content action can check it automatically
+     * rather than trusting the model's momentary judgment every time. Upsert: recording
+     * intelligence about a community already on file merges into it, never duplicates it.
+     *
+     * @param array<string, mixed> $payload
+     */
+    private function executeRecordCommunityIntelligence(array $payload): void
+    {
+        $platformKey = trim((string) ($payload['platform_key'] ?? ''));
+        $communityKey = trim((string) ($payload['community_key'] ?? ''));
+        if ($platformKey === '' || $communityKey === '') {
+            throw new DomainException('Community intelligence needs a platform_key and a community_key.');
+        }
+
+        $businessId = isset($payload['business_id']) ? (int) $payload['business_id'] : null;
+        if ($businessId !== null && $this->businesses->findById($businessId) === null) {
+            throw new DomainException("Business {$businessId} does not exist.");
+        }
+
+        $relevantSubjects = is_array($payload['relevant_subjects'] ?? null) ? array_map('strval', $payload['relevant_subjects']) : [];
+
+        $communityId = $this->communities->upsert(
+            $platformKey,
+            $communityKey,
+            $businessId,
+            isset($payload['purpose']) ? (string) $payload['purpose'] : null,
+            isset($payload['audience']) ? (string) $payload['audience'] : null,
+            isset($payload['rules']) ? (string) $payload['rules'] : null,
+            isset($payload['commercial_participation_restrictions']) ? (string) $payload['commercial_participation_restrictions'] : null,
+            isset($payload['designated_promotional_opportunities']) ? (string) $payload['designated_promotional_opportunities'] : null,
+            $relevantSubjects,
+        );
+        $this->activity->record(category: 'agent', summary: "Recorded community intelligence for {$platformKey}:{$communityKey} (community #{$communityId}).");
+    }
+
+    /**
+     * Generates one fresh, opaque attribution token and the exact URL to embed in a future
+     * publish_social_content/respond_to_discovery body -- never a return value within this
+     * same call (no action here has one), but visible in the next reasoning cycle's
+     * 'acquisition.referral_links' context, exactly like research_market's findings surface
+     * through research_evidence rather than directly back to the call that found them.
+     *
+     * @param array<string, mixed> $payload
+     */
+    private function executeCreateReferralLink(array $payload): void
+    {
+        $businessId = (int) ($payload['business_id'] ?? 0);
+        $targetPath = trim((string) ($payload['target_path'] ?? ''));
+        if ($businessId <= 0 || $targetPath === '') {
+            throw new DomainException('create_referral_link needs a business_id and a non-empty target_path.');
+        }
+        if ($this->businesses->findById($businessId) === null) {
+            throw new DomainException("Business {$businessId} does not exist.");
+        }
+
+        $campaignId = isset($payload['campaign_id']) ? (int) $payload['campaign_id'] : null;
+        $discoveryId = isset($payload['discovery_id']) ? (int) $payload['discovery_id'] : null;
+
+        $referral = $this->referrals->create($businessId, $campaignId, $discoveryId, null, $targetPath);
+        $this->activity->record(category: 'agent', summary: "Created referral link #{$referral['id']}: {$referral['url']}");
+    }
+
+    /** @param array<string, mixed> $payload */
+    private function executeCreateCampaign(array $payload): void
+    {
+        $businessId = (int) ($payload['business_id'] ?? 0);
+        $objectiveId = (int) ($payload['objective_id'] ?? 0);
+        $name = trim((string) ($payload['name'] ?? ''));
+        $acquisitionHypothesis = trim((string) ($payload['acquisition_hypothesis'] ?? ''));
+        $channels = is_array($payload['channels'] ?? null) ? array_map('strval', $payload['channels']) : [];
+        if ($businessId <= 0 || $objectiveId <= 0 || $name === '' || $acquisitionHypothesis === '' || $channels === []) {
+            throw new DomainException('A campaign needs a business_id, an objective_id, a name, an acquisition_hypothesis and at least one channel.');
+        }
+        if ($this->businesses->findById($businessId) === null) {
+            throw new DomainException("Business {$businessId} does not exist.");
+        }
+        $objective = $this->objectives->find($objectiveId);
+        if ($objective === null) {
+            throw new DomainException("Objective {$objectiveId} does not exist.");
+        }
+        if ((int) $objective['business_id'] !== $businessId) {
+            throw new DomainException("Objective {$objectiveId} belongs to a different business than {$businessId}.");
+        }
+
+        $productId = isset($payload['product_id']) ? (int) $payload['product_id'] : null;
+        $resourceAllocationCents = max(0, (int) ($payload['resource_allocation_cents'] ?? 0));
+
+        $campaignId = $this->campaigns->create(
+            $businessId,
+            $objectiveId,
+            $productId,
+            $name,
+            $acquisitionHypothesis,
+            isset($payload['audience']) ? (string) $payload['audience'] : null,
+            $channels,
+            isset($payload['content_strategy']) ? (string) $payload['content_strategy'] : null,
+            is_array($payload['schedule'] ?? null) ? $payload['schedule'] : [],
+            $resourceAllocationCents,
+            isset($payload['success_criteria']) ? (string) $payload['success_criteria'] : null,
+        );
+
+        $accountIds = is_array($payload['social_account_ids'] ?? null) ? array_map('intval', $payload['social_account_ids']) : [];
+        foreach ($accountIds as $accountId) {
+            $this->campaigns->linkAccount($campaignId, $accountId);
+        }
+
+        $this->activity->record(category: 'agent', summary: "Created campaign #{$campaignId}: {$name}.");
+    }
+
+    /** @param array<string, mixed> $payload */
+    private function executeUpdateCampaignStrategy(array $payload): void
+    {
+        $campaignId = (int) ($payload['campaign_id'] ?? 0);
+        if ($campaignId <= 0 || $this->campaigns->find($campaignId) === null) {
+            throw new DomainException('update_campaign_strategy needs an existing campaign_id.');
+        }
+
+        $this->campaigns->updateStrategy(
+            $campaignId,
+            isset($payload['content_strategy']) ? (string) $payload['content_strategy'] : null,
+            isset($payload['acquisition_hypothesis']) ? (string) $payload['acquisition_hypothesis'] : null,
+            isset($payload['audience']) ? (string) $payload['audience'] : null,
+        );
+        $this->activity->record(category: 'agent', summary: "Updated strategy for campaign #{$campaignId}.");
+    }
+
+    /** @param array<string, mixed> $payload */
+    private function executeActivateCampaign(array $payload): void
+    {
+        $campaignId = $this->requireCampaignId($payload);
+        $this->campaigns->activate($campaignId);
+        $this->activity->record(category: 'agent', summary: "Activated campaign #{$campaignId}.");
+    }
+
+    /** @param array<string, mixed> $payload */
+    private function executePauseCampaign(array $payload): void
+    {
+        $campaignId = $this->requireCampaignId($payload);
+        $this->campaigns->pause($campaignId);
+        $this->activity->record(category: 'agent', summary: "Paused campaign #{$campaignId}.");
+    }
+
+    /** @param array<string, mixed> $payload */
+    private function executeTerminateCampaign(array $payload): void
+    {
+        $campaignId = $this->requireCampaignId($payload);
+        $this->campaigns->terminate($campaignId);
+        $this->activity->record(category: 'agent', summary: "Terminated campaign #{$campaignId}.");
+    }
+
+    /** @param array<string, mixed> $payload */
+    private function executeEvaluateCampaign(array $payload): void
+    {
+        $campaignId = $this->requireCampaignId($payload);
+        $decision = (string) ($payload['decision'] ?? '');
+        $narrative = trim((string) ($payload['narrative'] ?? ''));
+        $metrics = is_array($payload['metrics'] ?? null) ? $payload['metrics'] : [];
+        if (!in_array($decision, self::CAMPAIGN_EVALUATION_DECISIONS, true) || $narrative === '') {
+            throw new DomainException('evaluate_campaign needs a campaign_id, a non-empty narrative and a continue/adjust/expand/terminate decision.');
+        }
+
+        $this->campaigns->recordEvaluation($campaignId, $metrics, $narrative, $decision);
+        if ($decision === 'terminate') {
+            $this->campaigns->terminate($campaignId);
+        }
+        $this->activity->record(category: 'agent', summary: "Evaluated campaign #{$campaignId}: {$decision}. {$narrative}");
+    }
+
+    /**
+     * An original, non-promotional-spam post -- the model drafts grounded content; this
+     * executor resolves which authorized account actually sends it and PublicationService
+     * enforces every structural check (activation control, account status, platform
+     * capability) before anything is queued. dedup_key defaults to a hash of the body itself,
+     * so identical content can never be queued twice from the same account.
+     *
+     * @param array<string, mixed> $payload
+     */
+    private function executePublishSocialContent(array $payload): void
+    {
+        $businessId = (int) ($payload['business_id'] ?? 0);
+        $socialAccountId = (int) ($payload['social_account_id'] ?? 0);
+        $body = trim((string) ($payload['body'] ?? ''));
+        if ($businessId <= 0 || $socialAccountId <= 0 || $body === '') {
+            throw new DomainException('publish_social_content needs a business_id, a social_account_id and a non-empty body.');
+        }
+        $campaignId = isset($payload['campaign_id']) ? (int) $payload['campaign_id'] : null;
+        $dedupKey = isset($payload['dedup_key']) ? trim((string) $payload['dedup_key']) : hash('sha256', $body);
+
+        $publicationId = $this->publications->queueOriginalPost($businessId, $campaignId, $socialAccountId, $body, $dedupKey);
+        $this->activity->record(category: 'agent', summary: "Queued social post #{$publicationId} for account #{$socialAccountId}.");
+    }
+
+    /**
+     * The only path by which this engine may ever address someone who has not already reached
+     * out: a reply to an already-public, already-evaluated discovery. PublicationService
+     * enforces that the discovery was actually evaluated, is not already responded to, and its
+     * community (if known) is not marked 'avoid' -- none of that depends on the model's own
+     * rationale.
+     *
+     * @param array<string, mixed> $payload
+     */
+    private function executeRespondToDiscovery(array $payload): void
+    {
+        $businessId = (int) ($payload['business_id'] ?? 0);
+        $discoveryId = (int) ($payload['discovery_id'] ?? 0);
+        $socialAccountId = (int) ($payload['social_account_id'] ?? 0);
+        $body = trim((string) ($payload['body'] ?? ''));
+        if ($businessId <= 0 || $discoveryId <= 0 || $socialAccountId <= 0 || $body === '') {
+            throw new DomainException('respond_to_discovery needs a business_id, a discovery_id, a social_account_id and a non-empty body.');
+        }
+        $campaignId = isset($payload['campaign_id']) ? (int) $payload['campaign_id'] : null;
+
+        $publicationId = $this->publications->queueReply($businessId, $campaignId, $discoveryId, $socialAccountId, $body);
+        $this->activity->record(category: 'agent', summary: "Queued a reply (publication #{$publicationId}) to discovery #{$discoveryId}.");
+    }
+
+    private function requireCampaignId(array $payload): int
+    {
+        $campaignId = (int) ($payload['campaign_id'] ?? 0);
+        if ($campaignId <= 0 || $this->campaigns->find($campaignId) === null) {
+            throw new DomainException('This action needs an existing campaign_id.');
+        }
+
+        return $campaignId;
     }
 }

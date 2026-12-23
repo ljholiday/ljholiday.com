@@ -12,11 +12,19 @@ use LjHoliday\App\Agent\ResearchEvidenceRepository;
 use LjHoliday\App\Agent\ProspectRepository;
 use LjHoliday\App\Business\ActivityLog;
 use LjHoliday\App\Business\AdministrativeExpenseRepository;
+use LjHoliday\App\Business\BusinessRepository;
+use LjHoliday\App\Business\CampaignRepository;
+use LjHoliday\App\Business\CommunityRepository;
+use LjHoliday\App\Business\DiscoveryRepository;
 use LjHoliday\App\Business\EngineeringTicketRepository;
 use LjHoliday\App\Business\LedgerRepository;
 use LjHoliday\App\Business\OperationalSettings;
 use LjHoliday\App\Business\PageViewRepository;
 use LjHoliday\App\Business\ProductRepository;
+use LjHoliday\App\Business\ReferralRepository;
+use LjHoliday\App\Business\SocialAccountRepository;
+use LjHoliday\App\Business\SocialConversationRepository;
+use LjHoliday\App\Business\SocialPublicationRepository;
 use LjHoliday\App\Commerce\OrderRepository;
 use LjHoliday\App\Commerce\StripeGateway;
 use LjHoliday\App\Communications\MessageRepository;
@@ -49,6 +57,14 @@ final class AdminDashboardController
         private readonly TaskQueue $tasks,
         private readonly EngineeringTicketRepository $engineeringTickets,
         private readonly PageViewRepository $pageViews,
+        private readonly BusinessRepository $businesses,
+        private readonly SocialAccountRepository $socialAccounts,
+        private readonly CampaignRepository $campaigns,
+        private readonly DiscoveryRepository $discoveries,
+        private readonly SocialConversationRepository $conversations,
+        private readonly SocialPublicationRepository $publications,
+        private readonly CommunityRepository $communities,
+        private readonly ReferralRepository $referrals,
     ) {
     }
 
@@ -89,6 +105,13 @@ final class AdminDashboardController
     {
         return $this->renderPage('controls', 'Controls', [
             'controls' => $this->controlsData(),
+        ]);
+    }
+
+    public function acquisition(Request $request): Response
+    {
+        return $this->renderPage('acquisition', 'Acquisition', [
+            'acquisition' => $this->acquisitionData(),
         ]);
     }
 
@@ -217,6 +240,55 @@ final class AdminDashboardController
         ];
     }
 
+    /**
+     * One row per business, each carrying its own connected accounts, open discoveries, open
+     * conversations and campaigns (with CAC/revenue attribution from ReferralRepository) --
+     * aggregated here from each repository's own forBusiness() method, the same way
+     * commerceData() aggregates per-product figures, rather than adding a new cross-business
+     * query to every repository just for this one page.
+     */
+    private function acquisitionData(): array
+    {
+        $accountsByBusiness = [];
+        foreach ($this->socialAccounts->all() as $account) {
+            $accountsByBusiness[(int) $account['business_id']][] = $account;
+        }
+
+        $businesses = array_map(function (array $business) use ($accountsByBusiness): array {
+            $businessId = (int) $business['id'];
+            $campaigns = array_map(function (array $campaign) {
+                $attribution = $this->referrals->attributionForCampaign((int) $campaign['id']);
+                $allocationCents = (int) $campaign['resource_allocation_cents'];
+                $campaign['attribution'] = $attribution;
+                $campaign['cac_cents'] = $attribution['conversions'] > 0
+                    ? (int) round($allocationCents / $attribution['conversions'])
+                    : null;
+
+                return $campaign;
+            }, $this->campaigns->forBusiness($businessId));
+
+            return [
+                'business' => $business,
+                'accounts' => $accountsByBusiness[$businessId] ?? [],
+                'discoveries_new' => $this->discoveries->forBusiness($businessId, 'new'),
+                'conversations_open' => array_merge(
+                    $this->conversations->forBusiness($businessId, 'open'),
+                    $this->conversations->forBusiness($businessId, 'awaiting_reply'),
+                ),
+                'campaigns' => $campaigns,
+                'communities' => $this->communities->forBusiness($businessId),
+                'referrals' => $this->referrals->recentForBusiness($businessId, 10),
+            ];
+        }, $this->businesses->all());
+
+        return [
+            'social_listening_enabled' => $this->settings->isSocialListeningEnabled(),
+            'social_publication_enabled' => $this->settings->isSocialPublicationEnabled(),
+            'publications_queued' => $this->publications->queued(20),
+            'businesses' => $businesses,
+        ];
+    }
+
     private function activityData(): array
     {
         return [
@@ -251,7 +323,7 @@ final class AdminDashboardController
         $totalCapitalCents = (float) $this->settings->get('total_operating_capital_cents', '0');
         $spentTodayCents = $this->proposals->costTodayCents();
         $administrativeSummary = $this->administrativeExpenses->summary();
-        $ledgerTotals = $this->ledger->totalsExcludingSource('shelfpress');
+        $ledgerTotals = $this->ledger->totalsExcludingSources(['shelfpress', 'provenance_disclosure']);
         $spentTotalCents = $this->proposals->costAllTimeCents()
             + (float) $ledgerTotals['expense_cents']
             + $administrativeSummary['total_cents'];

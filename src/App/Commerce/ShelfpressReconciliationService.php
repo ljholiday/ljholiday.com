@@ -5,7 +5,9 @@ declare(strict_types=1);
 namespace LjHoliday\App\Commerce;
 
 use DomainException;
+use LjHoliday\App\Business\BusinessRepository;
 use LjHoliday\App\Business\LedgerRepository;
+use LjHoliday\App\Business\ReferralRepository;
 
 /**
  * Reconciles Shelfpress's Stripe transactions into LJHoliday's ledger, through Stripe itself --
@@ -28,6 +30,8 @@ final class ShelfpressReconciliationService
     public function __construct(
         private readonly StripeGateway $stripe,
         private readonly LedgerRepository $ledger,
+        private readonly ReferralRepository $referrals,
+        private readonly BusinessRepository $businesses,
     ) {
     }
 
@@ -117,7 +121,7 @@ final class ShelfpressReconciliationService
         $orderId = (string) ($intent->metadata->order_id ?? 'unknown');
         $currency = (string) $intent->currency;
 
-        $this->ledger->record(
+        $ledgerEntryId = $this->ledger->record(
             entryType: 'revenue',
             amountCents: (int) $charge->amount,
             description: "Shelfpress order #{$orderId}",
@@ -125,6 +129,8 @@ final class ShelfpressReconciliationService
             source: 'shelfpress',
             externalReference: 'shelfpress:' . $intent->id,
         );
+
+        $this->attributeIfPossible($intent, $ledgerEntryId);
 
         $balanceTransaction = $charge->balance_transaction ?? null;
         if (is_object($balanceTransaction) && (int) $balanceTransaction->fee > 0) {
@@ -162,5 +168,22 @@ final class ShelfpressReconciliationService
         }
 
         return true;
+    }
+
+    /** A token that does not belong to Shelfpress's own business row is never attributed here, however it arrived. */
+    private function attributeIfPossible(object $intent, ?int $ledgerEntryId): void
+    {
+        $ljref = (string) ($intent->metadata->ljh_ref ?? '');
+        if ($ljref === '' || $ledgerEntryId === null) {
+            return;
+        }
+
+        $referral = $this->referrals->findByToken($ljref);
+        $shelfpress = $this->businesses->findBySlug('shelfpress');
+        if ($referral === null || $shelfpress === null || (int) $referral['business_id'] !== (int) $shelfpress['id']) {
+            return;
+        }
+
+        $this->referrals->recordConversion((int) $referral['id'], $ledgerEntryId);
     }
 }

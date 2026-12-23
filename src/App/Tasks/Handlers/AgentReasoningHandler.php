@@ -14,13 +14,19 @@ use LjHoliday\App\Agent\OpportunityRepository;
 use LjHoliday\App\Agent\ResearchEvidenceRepository;
 use LjHoliday\App\Business\ActivityLog;
 use LjHoliday\App\Business\AdministrativeExpenseRepository;
+use LjHoliday\App\Business\BusinessRepository;
+use LjHoliday\App\Business\CampaignRepository;
+use LjHoliday\App\Business\CommunityRepository;
+use LjHoliday\App\Business\DiscoveryRepository;
 use LjHoliday\App\Business\EngineeringTicketRepository;
 use LjHoliday\App\Business\LedgerRepository;
 use LjHoliday\App\Business\OperationalSettings;
 use LjHoliday\App\Business\PageViewRepository;
 use LjHoliday\App\Business\ProductPresentationRepository;
 use LjHoliday\App\Business\ProductRepository;
+use LjHoliday\App\Business\ReferralRepository;
 use LjHoliday\App\Business\SiteRepository;
+use LjHoliday\App\Business\SocialAccountRepository;
 use LjHoliday\App\Business\WebsiteInspectionRepository;
 use LjHoliday\App\Commerce\OrderRepository;
 use LjHoliday\App\Tasks\TaskHandler;
@@ -94,6 +100,12 @@ final class AgentReasoningHandler implements TaskHandler
         private readonly EngineeringTicketRepository $engineeringTickets,
         private readonly PageViewRepository $pageViews,
         private readonly OrderRepository $orders,
+        private readonly BusinessRepository $businesses,
+        private readonly SocialAccountRepository $socialAccounts,
+        private readonly DiscoveryRepository $discoveries,
+        private readonly CampaignRepository $campaigns,
+        private readonly CommunityRepository $communities,
+        private readonly ReferralRepository $referrals,
     ) {
     }
 
@@ -233,7 +245,7 @@ final class AgentReasoningHandler implements TaskHandler
     {
         $totalCapitalCents = (float) $this->settings->get('total_operating_capital_cents', '0');
         $committedTotal = $this->proposals->committedTotalCents()
-            + (float) $this->ledger->totalsExcludingSource('shelfpress')['expense_cents']
+            + (float) $this->ledger->totalsExcludingSources(['shelfpress', 'provenance_disclosure'])['expense_cents']
             + $this->administrativeExpenses->totalCents();
 
         if ($committedTotal >= $totalCapitalCents) {
@@ -536,6 +548,77 @@ final class AgentReasoningHandler implements TaskHandler
                     $this->engineeringTickets->recentlyResolved(5),
                 ),
             ],
+            // Organic customer acquisition (Phase 12): read into the same single reasoning
+            // cycle, never a second, parallel loop. Connected-account health, open discoveries
+            // still awaiting a decision, and active campaigns with their latest evaluation are
+            // this objective's own business's state -- an acquisition action proposed here is
+            // authorized and budget-checked through exactly the same AgentService::act() call
+            // as every other action type, nothing here grants it a separate path.
+            'acquisition' => (function () use ($objective): array {
+                $businessId = (int) $objective['business_id'];
+                $business = $this->businesses->findById($businessId);
+
+                return [
+                    'business' => $business !== null ? [
+                        'slug' => $business['slug'],
+                        'name' => $business['name'],
+                        'value_proposition' => $business['value_proposition'],
+                    ] : null,
+                    'connected_accounts' => array_map(
+                        static fn (array $a): array => [
+                            'id' => (int) $a['id'],
+                            'platform_key' => $a['platform_key'],
+                            'display_handle' => $a['display_handle'],
+                            'status' => $a['status'],
+                        ],
+                        array_filter($this->socialAccounts->all(), static fn (array $a): bool => (int) $a['business_id'] === $businessId),
+                    ),
+                    // Not yet evaluated -- expressed_problem is the discovery's own captured
+                    // post content, the evidence evaluate_discovery must act on.
+                    'open_discoveries' => array_map(
+                        static fn (array $d): array => [
+                            'id' => (int) $d['id'],
+                            'platform_key' => $d['platform_key'],
+                            'external_url' => $d['external_url'],
+                            'author_handle' => $d['author_handle'],
+                            'expressed_problem' => $d['expressed_problem'],
+                        ],
+                        $this->discoveries->forBusiness($businessId, 'new'),
+                    ),
+                    'active_campaigns' => array_map(
+                        function (array $c): array {
+                            $evaluations = $this->campaigns->evaluationsFor((int) $c['id']);
+
+                            return [
+                                'id' => (int) $c['id'],
+                                'name' => $c['name'],
+                                'channels' => $c['channels'],
+                                'content_strategy' => $c['content_strategy'],
+                                'latest_evaluation' => $evaluations[0] ?? null,
+                            ];
+                        },
+                        $this->campaigns->forBusiness($businessId, 'active'),
+                    ),
+                    'community_intelligence' => array_map(
+                        static fn (array $c): array => [
+                            'platform_key' => $c['platform_key'],
+                            'community_key' => $c['community_key'],
+                            'status' => $c['status'],
+                            'rules' => $c['rules'],
+                            'commercial_participation_restrictions' => $c['commercial_participation_restrictions'],
+                        ],
+                        $this->communities->forBusiness($businessId),
+                    ),
+                    // Generated by an earlier create_referral_link action, not this one -- the
+                    // exact URL (with its own attribution token already embedded) to use when
+                    // drafting a future publish_social_content/respond_to_discovery body that
+                    // links to this business's own site.
+                    'referral_links' => array_map(
+                        static fn (array $r): array => ['id' => (int) $r['id'], 'url' => $r['url'], 'target_path' => $r['target_path']],
+                        $this->referrals->recentForBusiness($businessId, 10),
+                    ),
+                ];
+            })(),
         ];
 
         // Marked reviewed now, at the point its content actually enters a reasoning call's

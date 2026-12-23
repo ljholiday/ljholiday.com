@@ -57,7 +57,7 @@ final class OwnerNotificationSixHourlyHandler implements TaskHandler
         $spentTodayCents = $this->proposals->costTodayCents();
         $administrativeSummary = $this->administrativeExpenses->summary();
         $spentTotalCents = $this->proposals->costAllTimeCents()
-            + (float) $this->ledger->totalsExcludingSource('shelfpress')['expense_cents']
+            + (float) $this->ledger->totalsExcludingSources(['shelfpress', 'provenance_disclosure'])['expense_cents']
             + $administrativeSummary['total_cents'];
 
         $lines = [

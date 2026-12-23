@@ -32,7 +32,7 @@ if ($path === '/v1/checkout/sessions' && $method === 'POST') {
         'id' => $id, 'object' => 'checkout.session', 'livemode' => false,
         'mode' => 'payment', 'status' => 'open', 'payment_status' => 'unpaid',
         'currency' => $currency, 'amount_subtotal' => $amount, 'amount_total' => $amount,
-        'metadata' => ['ljholiday_order_id' => $orderId],
+        'metadata' => ['ljholiday_order_id' => $orderId, 'ljh_ref' => $_POST['metadata']['ljh_ref'] ?? ''],
         'url' => $host . '/fixture-checkout/' . $id,
         'success_url' => str_replace('{CHECKOUT_SESSION_ID}', $id, $_POST['success_url']),
         'payment_intent' => 'pi_fixture' . $orderId,
@@ -83,13 +83,17 @@ if ($path === '/v1/payment_intents/search' && $method === 'GET') {
     $query = (string) ($_GET['query'] ?? '');
     preg_match('/created>(\d+)/', $query, $createdMatch);
     $since = isset($createdMatch[1]) ? (int) $createdMatch[1] : 0;
-    $wantsShelfpress = str_contains($query, 'shelfpress_offline_v1');
+    // Each reconciliation service (Shelfpress, Provenance Disclosure, ...) searches for its own
+    // metadata['store_product'] value; extracted here rather than hardcoded to one business, so
+    // this fixture serves every one of them identically.
+    preg_match("/metadata\['store_product'\]:'([^']*)'/", $query, $productMatch);
+    $wantedProduct = $productMatch[1] ?? '';
 
     $data = [];
     foreach (glob($directory . '/pi_*.json') ?: [] as $file) {
         $intent = json_decode((string) file_get_contents($file), true, flags: JSON_THROW_ON_ERROR);
-        $matchesProduct = ($intent['metadata']['store_product'] ?? '') === 'shelfpress_offline_v1';
-        if ($wantsShelfpress && $matchesProduct && $intent['status'] === 'succeeded' && $intent['created'] > $since) {
+        $matchesProduct = $wantedProduct !== '' && ($intent['metadata']['store_product'] ?? '') === $wantedProduct;
+        if ($matchesProduct && $intent['status'] === 'succeeded' && $intent['created'] > $since) {
             $data[] = $intent;
         }
     }

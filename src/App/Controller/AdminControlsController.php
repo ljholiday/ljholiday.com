@@ -21,7 +21,7 @@ final class AdminControlsController
     private const OBJECTIVE_STATUSES = ['active', 'completed', 'blocked'];
 
     /** Suspend/resume is reachable from every admin page's header, so it redirects back to whichever one the owner was actually on -- never to an arbitrary address a request could supply. */
-    private const REDIRECTABLE_PAGES = ['/admin', '/admin/financials', '/admin/activity', '/admin/commerce', '/admin/infrastructure', '/admin/controls'];
+    private const REDIRECTABLE_PAGES = ['/admin', '/admin/financials', '/admin/activity', '/admin/commerce', '/admin/infrastructure', '/admin/controls', '/admin/acquisition'];
 
     public function __construct(
         private readonly OperationalSettings $settings,

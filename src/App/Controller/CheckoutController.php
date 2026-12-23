@@ -27,8 +27,10 @@ final class CheckoutController
             return Response::html('<h1>Not found</h1>', 404);
         }
 
+        $ljref = (string) $request->query('ljref', '');
+
         try {
-            $url = $this->checkout->create($product, $request->remoteAddress());
+            $url = $this->checkout->create($product, $request->remoteAddress(), $ljref);
         } catch (DomainException $error) {
             return Response::html(htmlspecialchars($error->getMessage()), 429);
         } catch (RuntimeException $error) {

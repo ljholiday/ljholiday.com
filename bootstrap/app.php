@@ -3,6 +3,8 @@
 declare(strict_types=1);
 
 use Dotenv\Dotenv;
+use LjHoliday\App\Acquisition\PlatformAdapterRegistry;
+use LjHoliday\App\Acquisition\SocialListeningService;
 use LjHoliday\App\Admin\AdminAuthMiddleware;
 use LjHoliday\App\Admin\AdminSession;
 use LjHoliday\App\Admin\LoginAttemptRepository;
@@ -72,6 +74,10 @@ $app->container()->bind(PDO::class, static function () use (&$pdo, $config): PDO
     return $pdo ??= Connection::make($config['database']);
 });
 $app->container()->singleton(StripeGateway::class, new StripeGateway($config['commerce']));
+$app->container()->singleton(
+    \LjHoliday\App\Commerce\ProvenanceDisclosureStripeGateway::class,
+    new \LjHoliday\App\Commerce\ProvenanceDisclosureStripeGateway($config['provenance_disclosure']),
+);
 $app->container()->bind(CheckoutService::class, static function (Container $c) use ($config): CheckoutService {
     return new CheckoutService(
         $c->get(PDO::class),
@@ -117,6 +123,19 @@ $app->container()->bind(IngestMailHandler::class, static function (Container $c)
 
 $app->container()->singleton(ModelRouter::class, new ModelRouter($config['model'], new ArtifactGeneratorRegistry()));
 $app->container()->singleton(SearchProvider::class, new BraveSearchProvider($config['research']));
+$app->container()->singleton(PlatformAdapterRegistry::class, new PlatformAdapterRegistry($config['acquisition']));
+$app->container()->bind(SocialListeningService::class, static function (Container $c) use ($config): SocialListeningService {
+    return new SocialListeningService(
+        $c->get(PlatformAdapterRegistry::class),
+        $c->get(\LjHoliday\App\Business\SocialAccountRepository::class),
+        $c->get(\LjHoliday\App\Business\DiscoveryRepository::class),
+        $c->get(AgentProposalRepository::class),
+        $c->get(OperationalSettings::class),
+        $c->get(LedgerRepository::class),
+        $c->get(AdministrativeExpenseRepository::class),
+        $config['acquisition']['listening_cost_cents_per_call'],
+    );
+});
 $app->container()->bind(AgentActionExecutor::class, static function (Container $c) use ($config): AgentActionExecutor {
     return new AgentActionExecutor(
         $c->get(ContactRepository::class),
@@ -139,6 +158,13 @@ $app->container()->bind(AgentActionExecutor::class, static function (Container $
         $c->get(ProductPresentationRepository::class),
         $c->get(ProductPresentationValidator::class),
         $c->get(EngineeringTicketRepository::class),
+        $c->get(SocialListeningService::class),
+        $c->get(\LjHoliday\App\Business\DiscoveryRepository::class),
+        $c->get(\LjHoliday\App\Business\CommunityRepository::class),
+        $c->get(\LjHoliday\App\Business\BusinessRepository::class),
+        $c->get(\LjHoliday\App\Business\CampaignRepository::class),
+        $c->get(\LjHoliday\App\Acquisition\PublicationService::class),
+        $c->get(\LjHoliday\App\Business\ReferralRepository::class),
     );
 });
 $app->container()->bind(AgentService::class, static function (Container $c): AgentService {
@@ -153,7 +179,12 @@ $app->container()->bind(AgentService::class, static function (Container $c): Age
     );
 });
 $app->container()->bind(ShelfpressReconciliationService::class, static function (Container $c): ShelfpressReconciliationService {
-    return new ShelfpressReconciliationService($c->get(StripeGateway::class), $c->get(LedgerRepository::class));
+    return new ShelfpressReconciliationService(
+        $c->get(StripeGateway::class),
+        $c->get(LedgerRepository::class),
+        $c->get(\LjHoliday\App\Business\ReferralRepository::class),
+        $c->get(\LjHoliday\App\Business\BusinessRepository::class),
+    );
 });
 $app->container()->bind(StripeProductService::class, static function (Container $c): StripeProductService {
     return new StripeProductService($c->get(StripeGateway::class));
@@ -218,6 +249,12 @@ $app->container()->bind(AgentReasoningHandler::class, static function (Container
         $c->get(EngineeringTicketRepository::class),
         $c->get(PageViewRepository::class),
         $c->get(\LjHoliday\App\Commerce\OrderRepository::class),
+        $c->get(\LjHoliday\App\Business\BusinessRepository::class),
+        $c->get(\LjHoliday\App\Business\SocialAccountRepository::class),
+        $c->get(\LjHoliday\App\Business\DiscoveryRepository::class),
+        $c->get(\LjHoliday\App\Business\CampaignRepository::class),
+        $c->get(\LjHoliday\App\Business\CommunityRepository::class),
+        $c->get(\LjHoliday\App\Business\ReferralRepository::class),
     );
 });
 

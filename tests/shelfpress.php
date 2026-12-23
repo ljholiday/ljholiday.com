@@ -54,8 +54,10 @@ $_ENV['STRIPE_WEBHOOK_SECRET'] = 'whsec_fixture';
 $_ENV['STRIPE_MOCK_URL'] = "http://127.0.0.1:{$port}";
 
 use LjHoliday\App\Business\ActivityLog;
+use LjHoliday\App\Business\BusinessRepository;
 use LjHoliday\App\Business\LedgerRepository;
 use LjHoliday\App\Business\OperationalSettings;
+use LjHoliday\App\Business\ReferralRepository;
 use LjHoliday\App\Commerce\ShelfpressReconciliationService;
 use LjHoliday\App\Tasks\Dispatcher;
 use LjHoliday\App\Tasks\Handlers\ReconcileShelfpressHandler;
@@ -100,7 +102,16 @@ $originalTotalCapital = $settings->get('total_operating_capital_cents', '0');
 $originalWatermark = $settings->get('shelfpress_reconciled_until', '0');
 $originalReconciliationEnabled = $settings->get('shelfpress_reconciliation_enabled', 'false');
 
-$cleanupData = static function () use ($pdo): void {
+$createdReferralIds = [];
+$cleanupData = static function () use ($pdo, &$createdReferralIds): void {
+    $pdo->prepare(
+        "DELETE FROM referral_conversions WHERE ledger_entry_id IN
+         (SELECT id FROM ledger_entries WHERE external_reference LIKE 'shelfpress:%')",
+    )->execute();
+    foreach ($createdReferralIds as $id) {
+        $pdo->prepare('DELETE FROM referrals WHERE id = ?')->execute([$id]);
+    }
+    $createdReferralIds = [];
     $pdo->prepare("DELETE FROM ledger_entries WHERE external_reference LIKE 'shelfpress:%'")->execute();
 };
 $cleanup = static function () use (
@@ -214,6 +225,39 @@ try {
     $recount->execute(['shelfpress:' . $intent['id']]);
     $check((int) $recount->fetchColumn() === 1, 'reconciling the same transaction twice never duplicates its revenue entry');
 
+    // --- Phase 12f: a Shelfpress sale tagged with LJHoliday's own attribution token is recorded
+    // as a conversion against the referral that generated it ---
+    $businesses = $app->container()->get(BusinessRepository::class);
+    $referralsRepo = $app->container()->get(ReferralRepository::class);
+    $shelfpressBusiness = $businesses->findBySlug('shelfpress');
+    $referral = $referralsRepo->create((int) $shelfpressBusiness['id'], null, null, null, '/');
+    $createdReferralIds[] = $referral['id'];
+
+    $attributedIntent = $writeIntent(['metadata' => ['order_id' => '77', 'ljh_ref' => $referral['token']]]);
+    $reconciliation->reconcileOne($attributedIntent['id']);
+    $attributedLedgerRow = $pdo->prepare('SELECT id FROM ledger_entries WHERE external_reference = ?');
+    $attributedLedgerRow->execute(['shelfpress:' . $attributedIntent['id']]);
+    $attributedLedgerEntryId = (int) $attributedLedgerRow->fetchColumn();
+    $conversionRow = $pdo->prepare('SELECT * FROM referral_conversions WHERE referral_id = ? AND ledger_entry_id = ?');
+    $conversionRow->execute([$referral['id'], $attributedLedgerEntryId]);
+    $check($conversionRow->fetch() !== false, 'a Shelfpress sale tagged with a valid ljh_ref token is recorded as a conversion against that referral');
+
+    // Reconciling the same intent again never double-records the conversion.
+    $reconciliation->reconcileOne($attributedIntent['id']);
+    $conversionCount = $pdo->prepare('SELECT COUNT(*) FROM referral_conversions WHERE referral_id = ?');
+    $conversionCount->execute([$referral['id']]);
+    $check((int) $conversionCount->fetchColumn() === 1, 'reconciling the same attributed sale twice never duplicates its conversion record');
+
+    // A referral token that belongs to a different business (ljholiday, not shelfpress) is never attributed here.
+    $ljholidayBusiness = $businesses->findBySlug('ljholiday');
+    $wrongBusinessReferral = $referralsRepo->create((int) $ljholidayBusiness['id'], null, null, null, '/some-ebook');
+    $createdReferralIds[] = $wrongBusinessReferral['id'];
+    $crossBusinessIntent = $writeIntent(['id' => 'pi_shelfpress' . bin2hex(random_bytes(6)), 'metadata' => ['order_id' => '78', 'ljh_ref' => $wrongBusinessReferral['token']]]);
+    $reconciliation->reconcileOne($crossBusinessIntent['id']);
+    $crossBusinessConversions = $pdo->prepare('SELECT COUNT(*) FROM referral_conversions WHERE referral_id = ?');
+    $crossBusinessConversions->execute([$wrongBusinessReferral['id']]);
+    $check((int) $crossBusinessConversions->fetchColumn() === 0, 'a referral token created for a different business is never attributed to a Shelfpress sale');
+
     // --- A refund/dispute is recorded as its own expense ---
     $refundedIntent = $writeIntent(['id' => 'pi_shelfpress' . bin2hex(random_bytes(6)), 'latest_charge' => ['amount_refunded' => 1900, 'balance_transaction' => ['fee' => 0]]]);
     $reconciliation->reconcileOne($refundedIntent['id']);
@@ -288,12 +332,12 @@ try {
 
     // --- Shelfpress's reconciled expenses never count against the agent's own operating-capital ceiling ---
     array_map('unlink', glob($fixtureDir . '/pi_*.json') ?: []);
-    $beforeExcluding = $ledger->totalsExcludingSource('shelfpress')['expense_cents'];
+    $beforeExcluding = $ledger->totalsExcludingSources(['shelfpress', 'provenance_disclosure'])['expense_cents'];
     $beforeOverall = $ledger->totals()['expense_cents'];
     $bigRefund = $writeIntent(['id' => 'pi_shelfpress' . bin2hex(random_bytes(6)), 'latest_charge' => ['amount' => 500000, 'amount_refunded' => 500000, 'balance_transaction' => ['fee' => 0]]]);
     $reconciliation->reconcileOne($bigRefund['id']); // a $5,000 refund -- far more than the $100 operating-capital cap
     $check($ledger->totals()['expense_cents'] === $beforeOverall + 500000, 'the overall ledger does show the large Shelfpress refund');
-    $check($ledger->totalsExcludingSource('shelfpress')['expense_cents'] === $beforeExcluding, 'the same refund is excluded from the figure the agent\'s $100 operating-capital ceiling checks against');
+    $check($ledger->totalsExcludingSources(['shelfpress', 'provenance_disclosure'])['expense_cents'] === $beforeExcluding, 'the same refund is excluded from the figure the agent\'s $100 operating-capital ceiling checks against');
 } finally {
     $cleanup();
 }

@@ -14,15 +14,23 @@ final class ProductRepository
     {
     }
 
-    /** @param array<string, mixed> $metadata */
-    public function create(string $slug, string $name, string $productType, array $metadata = []): int
+    /**
+     * $businessId defaults to the LJHoliday business itself -- every product before
+     * multi-business support existed was always LJHoliday's own, so every call site that does
+     * not yet name a business (every one of them before Phase 12) keeps that exact behavior
+     * unchanged.
+     *
+     * @param array<string, mixed> $metadata
+     */
+    public function create(string $slug, string $name, string $productType, array $metadata = [], ?int $businessId = null): int
     {
         $this->assertAvailableSlug($slug);
 
         $statement = $this->db->prepare(
-            'INSERT INTO products (slug, name, product_type, metadata) VALUES (?, ?, ?, ?)',
+            "INSERT INTO products (slug, name, product_type, metadata, business_id)
+             VALUES (?, ?, ?, ?, COALESCE(?, (SELECT id FROM businesses WHERE slug = 'ljholiday')))",
         );
-        $statement->execute([$slug, $name, $productType, json_encode($metadata, JSON_THROW_ON_ERROR)]);
+        $statement->execute([$slug, $name, $productType, json_encode($metadata, JSON_THROW_ON_ERROR), $businessId]);
 
         return (int) $this->db->lastInsertId();
     }

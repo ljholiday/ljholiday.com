@@ -52,8 +52,10 @@ $_ENV['STRIPE_WEBHOOK_SECRET'] = 'whsec_fixture';
 $_ENV['STRIPE_MOCK_URL'] = "http://127.0.0.1:{$port}";
 
 use LjHoliday\App\Business\ActivityLog;
+use LjHoliday\App\Business\BusinessRepository;
 use LjHoliday\App\Business\LedgerRepository;
 use LjHoliday\App\Business\ProductRepository;
+use LjHoliday\App\Business\ReferralRepository;
 use LjHoliday\App\Commerce\CheckoutService;
 use LjHoliday\App\Commerce\FulfillmentService;
 use LjHoliday\App\Commerce\OrderRepository;
@@ -80,11 +82,20 @@ $downloadContents = "LJHoliday Phase 2 fixture download.\n";
 // Only database/file state is cleaned both before (in case a prior run was interrupted) and
 // after. The fixture process and its directory belong solely to this run and are torn down
 // once, at the very end -- never before the test has used them.
-$cleanupData = static function () use ($pdo, $slug, $downloadFile): void {
+$createdReferralIds = [];
+$cleanupData = static function () use ($pdo, $slug, $downloadFile, &$createdReferralIds): void {
     $productId = $pdo->prepare('SELECT id FROM products WHERE slug = ?');
     $productId->execute([$slug]);
     $id = $productId->fetchColumn();
     if ($id !== false) {
+        $pdo->prepare(
+            'DELETE FROM referral_conversions WHERE ledger_entry_id IN
+             (SELECT id FROM ledger_entries WHERE product_id = ?)',
+        )->execute([$id]);
+        foreach ($createdReferralIds as $referralId) {
+            $pdo->prepare('DELETE FROM referrals WHERE id = ?')->execute([$referralId]);
+        }
+        $createdReferralIds = [];
         // FulfillmentService::fulfillFromSession() marks requiresOwnerAttention: true on
         // whichever order happens to be the first the ledger has ever recorded revenue for --
         // genuinely true every run in an environment with no real revenue history yet, so this
@@ -221,6 +232,41 @@ try {
     $totals = $ledger->totalsByProduct();
     $row = current(array_filter($totals, static fn (array $r) => $r['slug'] === $slug));
     $check($row !== false && $row['revenue_cents'] === 1000 && $row['expense_cents'] === 500 && $row['net_cents'] === 500, 'net revenue correctly nets the refunded order against the two sales');
+
+    // --- Phase 12f: an ljref attribution token rides through LJHoliday's own checkout to the
+    // same ledger entry, and is attributed to the referral that generated it ---
+    $businesses = $app->container()->get(BusinessRepository::class);
+    $referralsRepo = $app->container()->get(ReferralRepository::class);
+    $ljholidayBusiness = $businesses->findBySlug('ljholiday');
+    $referral = $referralsRepo->create((int) $ljholidayBusiness['id'], null, null, null, '/' . $slug);
+    $createdReferralIds[] = $referral['id'];
+
+    $checkout->create($product, '127.0.0.1', $referral['token']);
+    $orderCQuery = $pdo->prepare('SELECT * FROM orders WHERE product_id = ? ORDER BY id DESC LIMIT 1');
+    $orderCQuery->execute([$product['id']]);
+    $orderC = $orderCQuery->fetch();
+    touch($fixtureDir . '/' . $orderC['session_id'] . '.paid');
+    $fulfillment->fulfillFromSession($orderC['session_id']);
+    $attributedLedgerRow = $pdo->prepare('SELECT id FROM ledger_entries WHERE product_id = ? ORDER BY id DESC LIMIT 1');
+    $attributedLedgerRow->execute([$product['id']]);
+    $attributedLedgerEntryId = (int) $attributedLedgerRow->fetchColumn();
+    $conversionRow = $pdo->prepare('SELECT * FROM referral_conversions WHERE referral_id = ? AND ledger_entry_id = ?');
+    $conversionRow->execute([$referral['id'], $attributedLedgerEntryId]);
+    $check($conversionRow->fetch() !== false, 'a checkout carrying a valid ljref token is attributed to that referral on fulfillment');
+
+    // A referral token created for a different business (Shelfpress, not LJHoliday itself) is never attributed here.
+    $shelfpressBusiness = $businesses->findBySlug('shelfpress');
+    $wrongBusinessReferral = $referralsRepo->create((int) $shelfpressBusiness['id'], null, null, null, '/');
+    $createdReferralIds[] = $wrongBusinessReferral['id'];
+    $checkout->create($product, '127.0.0.1', $wrongBusinessReferral['token']);
+    $orderDQuery = $pdo->prepare('SELECT * FROM orders WHERE product_id = ? ORDER BY id DESC LIMIT 1');
+    $orderDQuery->execute([$product['id']]);
+    $orderD = $orderDQuery->fetch();
+    touch($fixtureDir . '/' . $orderD['session_id'] . '.paid');
+    $fulfillment->fulfillFromSession($orderD['session_id']);
+    $crossBusinessConversions = $pdo->prepare('SELECT COUNT(*) FROM referral_conversions WHERE referral_id = ?');
+    $crossBusinessConversions->execute([$wrongBusinessReferral['id']]);
+    $check((int) $crossBusinessConversions->fetchColumn() === 0, 'a referral token created for a different business is never attributed to an LJHoliday sale');
 
     // --- Checkout rate limiting ---
     $limited = false;

@@ -5,8 +5,11 @@ declare(strict_types=1);
 use LjHoliday\App\Agent\AgentProposalRepository;
 use LjHoliday\App\Agent\ObjectiveRepository;
 use LjHoliday\App\Business\AdministrativeExpenseRepository;
+use LjHoliday\App\Business\BusinessRepository;
+use LjHoliday\App\Business\CampaignRepository;
 use LjHoliday\App\Business\LedgerRepository;
 use LjHoliday\App\Business\OperationalSettings;
+use LjHoliday\App\Business\SocialAccountRepository;
 
 /**
  * Exercises the admin dashboard's content and controls end to end, against a real local HTTP
@@ -39,6 +42,9 @@ $settings = $app->container()->get(OperationalSettings::class);
 $proposals = $app->container()->get(AgentProposalRepository::class);
 $ledger = $app->container()->get(LedgerRepository::class);
 $administrativeExpenses = $app->container()->get(AdministrativeExpenseRepository::class);
+$businesses = $app->container()->get(BusinessRepository::class);
+$socialAccounts = $app->container()->get(SocialAccountRepository::class);
+$campaigns = $app->container()->get(CampaignRepository::class);
 
 // This test flips global, shared state (suspended, budgets) -- capture it so it can be restored
 // exactly, regardless of what it was before this ran, consistent with every other test that
@@ -46,6 +52,8 @@ $administrativeExpenses = $app->container()->get(AdministrativeExpenseRepository
 $originalSuspended = $settings->isSuspended();
 $originalDailyBudget = $settings->get('ai_daily_budget_cents', '0');
 $originalTotalCapital = $settings->get('total_operating_capital_cents', '0');
+$originalListeningEnabled = $settings->get('social_listening_enabled', 'false');
+$originalPublicationEnabled = $settings->get('social_publication_enabled', 'false');
 
 $marker = 'admin-dashboard-test-' . bin2hex(random_bytes(8));
 $clearAttempts = static function () use ($pdo): void {
@@ -85,10 +93,11 @@ try {
         'financials' => adminTestRequest($ch, 'GET', "{$base}/admin/financials"),
         'activity' => adminTestRequest($ch, 'GET', "{$base}/admin/activity"),
         'commerce' => adminTestRequest($ch, 'GET', "{$base}/admin/commerce"),
+        'acquisition' => adminTestRequest($ch, 'GET', "{$base}/admin/acquisition"),
         'infrastructure' => adminTestRequest($ch, 'GET', "{$base}/admin/infrastructure"),
         'controls' => adminTestRequest($ch, 'GET', "{$base}/admin/controls"),
     ];
-    foreach (['financials' => 'Financials', 'activity' => 'Activity', 'commerce' => 'Commerce', 'infrastructure' => 'Infrastructure', 'controls' => 'Controls'] as $page => $heading) {
+    foreach (['financials' => 'Financials', 'activity' => 'Activity', 'commerce' => 'Commerce', 'acquisition' => 'Acquisition', 'infrastructure' => 'Infrastructure', 'controls' => 'Controls'] as $page => $heading) {
         $check($pages[$page]['status'] === 200, "the {$heading} page loads once authenticated");
         $check(str_contains($pages[$page]['body'], "<h2>{$heading}</h2>"), "the {$page} page renders the {$heading} section");
     }
@@ -100,7 +109,7 @@ try {
     // exactly once, at sub-cent precision -- reproduced independently here from the same
     // repositories the controller itself reads, rather than asserting a hand-picked number
     // against a shared real database other tests also contribute to. ---
-    $expectedLedgerTotals = $ledger->totalsExcludingSource('shelfpress');
+    $expectedLedgerTotals = $ledger->totalsExcludingSources(['shelfpress', 'provenance_disclosure']);
     $expectedRevenueCents = (float) $expectedLedgerTotals['revenue_cents'];
     $expectedExpenseCents = $proposals->costAllTimeCents()
         + (float) $expectedLedgerTotals['expense_cents']
@@ -205,9 +214,71 @@ try {
     ]);
     $stillValid = $objectives->find($markerObjectiveId);
     $check($stillValid['status'] === 'blocked', 'an invalid status value is refused, leaving the real row unchanged');
+
+    // --- 6. Phase 12h: the Acquisition page's own controls actually change the real database ---
+    $jj = $app->container()->get(\LjHoliday\App\Business\IdentityRepository::class)->findByEmail('jj@elonara.com');
+    $testBusinessId = $businesses->create('admindashtest_' . bin2hex(random_bytes(4)), $marker, 'https://example.test');
+    $testAccountId = $socialAccounts->create((int) $jj['id'], $testBusinessId, 'bluesky', $marker);
+    $testCampaignId = $campaigns->create($testBusinessId, $markerObjectiveId, null, $marker, 'hypothesis', 'audience', ['bluesky'], null, [], 1000, 'criteria');
+    $campaigns->activate($testCampaignId);
+
+    $acquisitionPage = adminTestRequest($ch, 'GET', "{$base}/admin/acquisition");
+    $check(str_contains($acquisitionPage['body'], $marker), 'a seeded business/account/campaign all appear on the Acquisition page');
+    $csrfAcq = adminTestExtractCsrf($acquisitionPage['body']);
+
+    // Toggle listening on, then off, verifying the page reflects each real state in turn.
+    adminTestRequest($ch, 'POST', "{$base}/admin/acquisition/listening", ['_csrf' => $csrfAcq, 'enabled' => 'true']);
+    $check($settings->isSocialListeningEnabled() === true, 'enabling social listening from the dashboard actually sets the real setting');
+    $afterEnableListening = adminTestRequest($ch, 'GET', "{$base}/admin/acquisition");
+    $csrfAcq2 = adminTestExtractCsrf($afterEnableListening['body']);
+    adminTestRequest($ch, 'POST', "{$base}/admin/acquisition/listening", ['_csrf' => $csrfAcq2, 'enabled' => 'false']);
+    $check($settings->isSocialListeningEnabled() === false, 'disabling it again from the dashboard actually clears the real setting');
+
+    $afterListening = adminTestRequest($ch, 'GET', "{$base}/admin/acquisition");
+    $csrfAcq3 = adminTestExtractCsrf($afterListening['body']);
+    adminTestRequest($ch, 'POST', "{$base}/admin/acquisition/publication", ['_csrf' => $csrfAcq3, 'enabled' => 'true']);
+    $check($settings->isSocialPublicationEnabled() === true, 'enabling social publication from the dashboard actually sets the real setting');
+    $settings->set('social_publication_enabled', 'false');
+
+    // Disable, then resume, the seeded account.
+    $afterPublication = adminTestRequest($ch, 'GET', "{$base}/admin/acquisition");
+    $csrfAcq4 = adminTestExtractCsrf($afterPublication['body']);
+    adminTestRequest($ch, 'POST', "{$base}/admin/acquisition/accounts/{$testAccountId}/disable", ['_csrf' => $csrfAcq4]);
+    $check($socialAccounts->find($testAccountId)['status'] === 'disabled', 'disabling an account from the dashboard actually disables the real row');
+    $afterDisable = adminTestRequest($ch, 'GET', "{$base}/admin/acquisition");
+    $csrfAcq5 = adminTestExtractCsrf($afterDisable['body']);
+    adminTestRequest($ch, 'POST', "{$base}/admin/acquisition/accounts/{$testAccountId}/resume", ['_csrf' => $csrfAcq5]);
+    $check($socialAccounts->find($testAccountId)['status'] === 'needs_reauth', 'resuming a disabled account from the dashboard actually resumes the real row');
+
+    // Pause, then terminate, the seeded campaign.
+    $afterResume = adminTestRequest($ch, 'GET', "{$base}/admin/acquisition");
+    $csrfAcq6 = adminTestExtractCsrf($afterResume['body']);
+    adminTestRequest($ch, 'POST', "{$base}/admin/acquisition/campaigns/{$testCampaignId}/pause", ['_csrf' => $csrfAcq6]);
+    $check($campaigns->find($testCampaignId)['status'] === 'paused', 'pausing a campaign from the dashboard actually pauses the real row');
+    $afterPause = adminTestRequest($ch, 'GET', "{$base}/admin/acquisition");
+    $csrfAcq7 = adminTestExtractCsrf($afterPause['body']);
+    adminTestRequest($ch, 'POST', "{$base}/admin/acquisition/campaigns/{$testCampaignId}/terminate", ['_csrf' => $csrfAcq7]);
+    $check($campaigns->find($testCampaignId)['status'] === 'terminated', 'terminating a campaign from the dashboard actually terminates the real row');
+
+    // A second terminate attempt (already terminated) is refused silently, not a 500.
+    $afterTerminate = adminTestRequest($ch, 'GET', "{$base}/admin/acquisition");
+    $csrfAcq8 = adminTestExtractCsrf($afterTerminate['body']);
+    $doubleTerminate = adminTestRequest($ch, 'POST', "{$base}/admin/acquisition/campaigns/{$testCampaignId}/terminate", ['_csrf' => $csrfAcq8]);
+    $check($doubleTerminate['status'] === 302, 'terminating an already-terminated campaign redirects rather than erroring');
 } finally {
     proc_terminate($process);
     $clearAttempts();
+    // Campaigns reference objectives by foreign key -- deleted before the objective itself.
+    if (isset($testCampaignId)) {
+        $pdo->prepare('DELETE FROM campaign_social_accounts WHERE campaign_id = ?')->execute([$testCampaignId]);
+        $pdo->prepare('DELETE FROM campaigns WHERE id = ?')->execute([$testCampaignId]);
+    }
+    if (isset($testAccountId)) {
+        $pdo->prepare('DELETE FROM social_accounts WHERE id = ?')->execute([$testAccountId]);
+    }
+    if (isset($testBusinessId)) {
+        $pdo->prepare('DELETE FROM businesses WHERE id = ?')->execute([$testBusinessId]);
+    }
     if ($markerObjectiveId !== null) {
         $pdo->prepare('DELETE FROM objectives WHERE id = ?')->execute([$markerObjectiveId]);
     }
@@ -219,6 +290,8 @@ try {
     }
     $settings->set('ai_daily_budget_cents', $originalDailyBudget);
     $settings->set('total_operating_capital_cents', $originalTotalCapital);
+    $settings->set('social_listening_enabled', $originalListeningEnabled);
+    $settings->set('social_publication_enabled', $originalPublicationEnabled);
 }
 
 if ($failures !== []) {

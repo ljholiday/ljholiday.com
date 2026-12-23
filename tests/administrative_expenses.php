@@ -150,7 +150,7 @@ try {
     // total_operating_capital_cents exactly like an agent_proposals row already does, so it
     // can actually block further AI spending once the ceiling is reached. ---
     $proposals = $app->container()->get(\LjHoliday\App\Agent\AgentProposalRepository::class);
-    $ledgerExpenseCents = (float) $app->container()->get(\LjHoliday\App\Business\LedgerRepository::class)->totalsExcludingSource('shelfpress')['expense_cents'];
+    $ledgerExpenseCents = (float) $app->container()->get(\LjHoliday\App\Business\LedgerRepository::class)->totalsExcludingSources(['shelfpress', 'provenance_disclosure'])['expense_cents'];
     $committedBeforeTest = $proposals->costAllTimeCents() + $ledgerExpenseCents + $administrativeExpenses->totalCents();
 
     $provider = $app->container()->get(ModelRouter::class)->clientFor(ModelTier::Frontier);

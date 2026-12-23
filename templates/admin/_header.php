@@ -28,7 +28,7 @@
     </form>
 </header>
 <nav class="admin-tabs">
-    <?php foreach (['financials' => 'Financials', 'activity' => 'Activity', 'commerce' => 'Commerce', 'infrastructure' => 'Infrastructure', 'controls' => 'Controls'] as $page => $label): ?>
+    <?php foreach (['financials' => 'Financials', 'activity' => 'Activity', 'commerce' => 'Commerce', 'acquisition' => 'Acquisition', 'infrastructure' => 'Infrastructure', 'controls' => 'Controls'] as $page => $label): ?>
         <a href="/admin/<?= $page ?>" class="<?= $active === $page ? 'is-active' : '' ?>"><?= $label ?></a>
     <?php endforeach; ?>
 </nav>

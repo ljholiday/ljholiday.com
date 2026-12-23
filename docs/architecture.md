@@ -367,11 +367,12 @@ its transactions straight from Stripe.
   `recheckRefunds()` on every run. If LJHoliday and Shelfpress ever turn out
   to be on different Stripe accounts, both simply return nothing — a safe
   no-op either way, so running them unconditionally carries no risk.
-- `LedgerRepository::totalsExcludingSource('shelfpress')` — Shelfpress's
-  reconciled history is excluded from the figure Phase 4's $100
-  operating-capital ceiling checks against; that cap bounds what the
-  autonomous agent itself spends, not a pre-existing, independently-run
-  storefront it does not control.
+- `LedgerRepository::totalsExcludingSources(['shelfpress', 'provenance_disclosure'])`
+  — every standalone business's reconciled history is excluded from the
+  figure Phase 4's $100 operating-capital ceiling checks against; that cap
+  bounds what the autonomous agent itself spends, not a pre-existing,
+  independently-run storefront it does not control. See Phase 12f for
+  Provenance Disclosure's own, identically structured reconciliation.
 - `bin/console shelfpress:reconcile PAYMENT_INTENT_ID` for a specific
   transaction on demand — refuses the same way the scheduled sweep does
   while `shelfpress_reconciliation_enabled` is false; a manual invocation
@@ -733,10 +734,9 @@ commercial research — this phase covers only the first.
   but the public site is the thing a stranger is meant to discover and
   trust, so it uses a light, readable theme of its own.
 
-Not yet built: an autonomous Bluesky presence and continuous social
-listening/commercial research, and any persistent record of communities,
-their participation rules, or which public contributions actually
-attracted a visitor or a customer.
+An autonomous Bluesky presence, continuous social listening/commercial
+research, a persistent record of communities and their participation
+rules, and acquisition attribution are now built — see Phase 12.
 
 **Commercial ownership is the agent's, not ours.** The owner provides
 infrastructure, authority, capital and constraints; the agent owns
@@ -871,6 +871,171 @@ presentation/positioning/pricing problem (views, no sales) rather than
 reaching for the same fix regardless of which is actually true. The same
 numbers appear on the admin dashboard's Commerce page.
 
+## Phase 12 — Autonomous organic customer acquisition (implemented)
+
+Generalizes Phase 10's acquisition principles (no unsolicited contact, no
+automated DMs, no purchased lists, no fabricated engagement or
+testimonials, no disguised commercial interest) from one business's
+website into continuous, multi-platform, multi-business participation —
+the agent discovering opportunities, running campaigns, publishing and
+replying, and measuring the resulting revenue, without routine owner
+involvement. No paid advertising anywhere in this phase. Everything below
+lives in this application and its existing `ljholiday` database; no new
+repository or database was created, and no live external platform call is
+ever made outside production — every adapter is proven only against its
+own loopback fixture, exactly like every existing AI/search/Stripe
+provider in this codebase.
+
+**Multi-business and identity foundation.** `businesses`
+(`BusinessRepository`) gives LJHoliday, Shelfpress and Provenance
+Disclosure each their own row — `website_url`, brand voice, value
+proposition, and whether a local reconciliation integration exists for
+them — with existing `products`/`objectives` rows backfilled onto it, so
+nothing before this phase changed behavior. `identities`
+(`IdentityRepository`) distinguishes a `test` identity (the existing
+cross-application John James identity) from a `business_representative`
+identity, with `identity_business_affiliations` recording who is
+authorized to speak for which business; no fabricated representative
+identity is ever seeded; a real one is the owner's to add.
+
+**Social accounts and platform adapters.** `social_accounts`
+(`SocialAccountRepository`) records one connected account per identity
+per business per platform, with `credential_env_ref` naming an `.env`
+variable — never storing, logging or placing the actual secret in agent
+context, the same discipline `STRIPE_SECRET_KEY`/`AI_API_KEY` already
+follow. `PlatformAdapter`/`PlatformAdapterRegistry` (mirroring
+`AiProvider`/`ModelRouter`) give each platform its own adapter declaring
+only the capabilities it and the account actually have. Bluesky,
+Mastodon and Reddit are built to full depth against loopback fixtures; a
+generic forum adapter covers read-only community intelligence from plain
+RSS/Atom feeds. Facebook, Instagram, Pinterest, YouTube, LinkedIn and X
+are built to the same interface but fail closed
+(`UnavailablePlatformAdapter`) behind their platform's own
+business-verification, paid-API-access or partner-program gate —
+documented per platform, never represented as operational before that
+gate is actually met. `bin/console social:account:add|list|verify|disable|resume`
+are the only owner-only, credential-bearing entry points; no agent action
+ever creates, authenticates or holds a social account credential.
+
+**Continuous social listening and community intelligence.**
+`communities` (`CommunityRepository`) records a community's own rules,
+audience and commercial-participation restrictions once discovered, so
+they are enforced automatically rather than re-read by the model every
+time. `discoveries` (`DiscoveryRepository`), unique on
+`(platform_key, external_post_id)`, structurally prevent ever recording
+or evaluating the same public post twice. `SocialListeningService` runs
+each enabled account's adapter `search()` against the same
+objective/product/audience data `CommercialResearchService` already
+reads, reserving and settling cost through the same
+`AgentProposalRepository` budget ledger every other AI call uses. New
+agent actions: `run_social_listening`, `evaluate_discovery`,
+`record_community_intelligence`.
+
+**Campaigns, content and conversations.** `campaigns`/
+`campaign_social_accounts`/`campaign_evaluations`
+(`CampaignRepository`) carry a campaign's hypothesis, audience, channels,
+schedule and resource allocation through an explicit-verb lifecycle —
+`create_campaign`, `update_campaign_strategy`, `activate_campaign`,
+`pause_campaign`, `terminate_campaign`, `evaluate_campaign` — matching
+the existing product lifecycle's style rather than one generic "update."
+`social_publications` (`SocialPublicationRepository`) records every
+publish attempt, queued then delivered asynchronously by
+`SocialPublishHandler`, never synchronously inside the reasoning cycle;
+an adapter call with no definite HTTP outcome leaves the row
+`status = 'uncertain'` for the next sweep to resolve rather than
+guessing, the same `AiProviderUncertainException` pattern Phase 4 already
+established. `publish_social_content`/`respond_to_discovery` let the
+model draft grounded content — there is deliberately no testimonial
+field, the same structural exclusion `SitePresentationSchema` already
+uses — but the executor, not the model, resolves the account and
+enforces the target community's own recorded restrictions before ever
+queuing a row. `social_conversations`/`social_messages`
+(`SocialConversationRepository`) thread replies the same way Phase 3
+threads email; a conversation marked `declined` structurally blocks any
+further `reply` action into that thread — the social analogue of
+`SuppressionRepository` — and `respond_to_discovery` is the only path
+that opens one, always in reply to an already-public post, never a cold
+message.
+
+**Acquisition attribution.** `referrals`/`referral_conversions`
+(`ReferralRepository`) carry a random, opaque `ljref` token embedded
+directly in a published URL's query string — no cookie, no
+fingerprinting, nothing that identifies a visitor — straight through
+whichever business's own checkout flow to Stripe Checkout Session and
+PaymentIntent `metadata.ljh_ref`, reconciled at the one point every real
+sale already passes through: the ledger entry each business's own
+reconciliation records. `create_referral_link` is its own action (no
+same-call return value, like every other action here); the resulting URL
+becomes visible to the model only on the *next* reasoning cycle, via
+`AgentReasoningHandler`'s `acquisition.referral_links` context, the same
+way `research_market`'s findings surface through `research_evidence`
+rather than as a direct return value. LJHoliday's own checkout
+(`CheckoutController`/`CheckoutService`/`FulfillmentService`) and
+Shelfpress's (`shelfpress.ljholiday.local`, Phase 5) both thread an
+optional, additive `ljref` parameter through to Stripe metadata with zero
+behavior change when it is absent. **Provenance Disclosure reconciliation**
+(`ProvenanceDisclosureReconciliationService`/`ReconcileProvenanceDisclosureHandler`,
+`provenance_disclosure.reconcile`) mirrors Phase 5's Shelfpress
+reconciliation field-for-field — its own `metadata.store_product =
+'provenance_disclosure_v1'`, its own independently configured
+`ProvenanceDisclosureStripeGateway`/`PROVENANCE_DISCLOSURE_STRIPE_SECRET_KEY`
+(whether it shares LJHoliday's Stripe account is an open question,
+resolved the same way Phase 5 resolves it for Shelfpress: a safe no-op if
+not), its own `provenance_disclosure_reconciliation_enabled` activation
+control and `bin/console provenance_disclosure:reconcile`. Every
+cross-business attribution path verifies the referral's own `business_id`
+before recording a conversion, so a token meant for one business is never
+attributed to another's sale. `LedgerRepository::totalsExcludingSources(['shelfpress', 'provenance_disclosure'])`
+keeps both standalone businesses' reconciled history out of the agent's
+own operating-capital ceiling.
+
+**Reasoning, financial control and dispatcher integration.** Every new
+action type still runs only through the single existing
+`AgentService::act()` path, so the same suspension check and
+`ai_daily_budget_cents`/`total_operating_capital_cents` ceilings that
+already gate every other action gate these too — there is no second,
+uncapped spending path. Two independent `operational_settings` controls,
+`social_listening_enabled`/`social_publication_enabled`, are off by
+default; `social_accounts.status` is the per-account/per-platform
+independent kill switch, so one platform's failure or suspension can
+never disable another's. `AgentReasoningHandler`'s existing per-objective
+context gained a full `acquisition` block — connected account health,
+open discoveries, active campaigns, community intelligence, recent
+referral links — so the one existing reasoning loop reasons about
+acquisition the same cycle it already reasons about products and
+research, not a second, parallel loop. `SocialAccountHealthCheckHandler`
+periodically re-verifies every non-suspended account and raises
+`ActivityLog::record(requiresOwnerAttention: true)` on failure, which
+already auto-triggers an owner notification with no new wiring.
+`report_technical_limitation` (Phase 11) is reused as-is for
+acquisition-side capability gaps.
+
+**Admin dashboard.** `/admin/acquisition` (`AdminDashboardController::acquisition`)
+shows every business's own connected accounts and health, campaigns with
+`ReferralRepository::attributionForCampaign()`-derived conversions,
+revenue and CAC, open discoveries, open conversations, recent referral
+links, and every queued publication across all businesses. A dedicated
+`AdminAcquisitionController` (mirroring the separation between page
+rendering and `AdminControlsController`'s own actions) gives the owner
+the two new activation toggles plus per-account suspend/resume and
+per-campaign pause/terminate, each recorded in the same `ActivityLog`
+`bin/console suspend`/`resume` already write to. An invalid transition
+(pausing an already-paused campaign, resuming an account that was never
+disabled) is refused silently and redirects back, the same
+plain-HTML-form tolerance `AdminControlsController` already applies to
+an invalid objective status.
+
+Tested by `composer test:acquisition` (full lifecycle: discovery,
+evaluation, campaign, publication and reply through the real dispatcher,
+duplicate-discovery prevention, community-restriction enforcement,
+declined-thread suppression, referral-link creation, budget/suspension
+enforcement reused from Phase 4), `composer test:shelfpress` and
+`composer test:provenance-disclosure` (attribution-specific assertions
+added to each), `composer test:admin-dashboard` (the Acquisition page
+and every one of its own controls, against the real database through a
+real local HTTP server, exactly like every other dashboard page), and
+every adapter's own fixture-backed unit coverage.
+
 ## Operating authority
 
 `operational_settings.suspended` is the global switch: `bin/console suspend`
@@ -920,6 +1085,21 @@ blocks further development; each unblocks exactly the phase named.
   separate decision to turn `shelfpress_reconciliation_enabled` on, which
   the scheduled sweep and a manual `shelfpress:reconcile` both respect
   equally; disabled means disabled for either one.
+- **Phase 12:** per-platform social account credentials (an app password for
+  Bluesky, an access token for Mastodon, OAuth client credentials for
+  Reddit — each named by `social_accounts.credential_env_ref`, added only
+  via `bin/console social:account:add`, never stored in the database);
+  for Facebook, Instagram, Pinterest, LinkedIn, YouTube and X, that
+  platform's own business-verification, paid-API-access or
+  partner-program approval, researched and recorded per platform in this
+  document's adapter descriptions above — each fails closed until its own
+  gate is actually met; a `PROVENANCE_DISCLOSURE_STRIPE_SECRET_KEY`
+  (separate from LJHoliday's own `STRIPE_SECRET_KEY`, since whether the
+  two accounts are actually the same one is, like Shelfpress, an open
+  question); and the owner's separate decision to turn
+  `social_listening_enabled`, `social_publication_enabled` and
+  `provenance_disclosure_reconciliation_enabled` on, independently of
+  each other and of every other activation control.
 - **Phase 7 / production, when ready:** GreenGeeks (chi208) deployment
   access, the production `.env` values for the above, explicit
   authorization to push to `origin/main` and pull on production, and —

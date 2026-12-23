@@ -6,8 +6,10 @@ namespace LjHoliday\App\Commerce;
 
 use DomainException;
 use LjHoliday\App\Business\ActivityLog;
+use LjHoliday\App\Business\BusinessRepository;
 use LjHoliday\App\Business\LedgerRepository;
 use LjHoliday\App\Business\ProductRepository;
+use LjHoliday\App\Business\ReferralRepository;
 use RuntimeException;
 
 /**
@@ -24,6 +26,8 @@ final class FulfillmentService
         private readonly ProductRepository $products,
         private readonly LedgerRepository $ledger,
         private readonly ActivityLog $activity,
+        private readonly ReferralRepository $referrals,
+        private readonly BusinessRepository $businesses,
     ) {
     }
 
@@ -67,7 +71,7 @@ final class FulfillmentService
         $newlyPaid = $this->orders->markPaid($sessionId, $intent, $email, (int) $session->amount_total, (string) $session->currency, (int) $orderId);
 
         if ($newlyPaid) {
-            $this->ledger->record(
+            $ledgerEntryId = $this->ledger->record(
                 entryType: 'revenue',
                 amountCents: (int) $session->amount_total,
                 description: "Order #{$orderId} ({$product['slug']})",
@@ -76,6 +80,13 @@ final class FulfillmentService
                 source: 'stripe',
                 externalReference: $intent !== '' ? $intent : null,
             );
+
+            $ljref = (string) ($session->metadata->ljh_ref ?? '');
+            $referral = $ljref !== '' ? $this->referrals->findByToken($ljref) : null;
+            $ljholiday = $this->businesses->findBySlug('ljholiday');
+            if ($referral !== null && $ledgerEntryId !== null && $ljholiday !== null && (int) $referral['business_id'] === (int) $ljholiday['id']) {
+                $this->referrals->recordConversion((int) $referral['id'], $ledgerEntryId);
+            }
 
             if ($this->ledger->isFirstEverRevenue()) {
                 $this->activity->record(

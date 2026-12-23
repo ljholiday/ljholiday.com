@@ -51,6 +51,15 @@ return [
         // until the owner separately authorizes live Stripe provisioning and payment.
         'live_authorized' => $boolean('COMMERCE_LIVE_AUTHORIZED', false),
     ],
+    // Provenance Disclosure (provenancedisclosure.com) is a fully separate application with its
+    // own Stripe configuration; whether it is actually the same Stripe account as LJHoliday's is
+    // an open question (identical in kind to Shelfpress's own), resolved the same way: searching
+    // for its metadata.store_product is a safe no-op if the accounts differ.
+    'provenance_disclosure' => [
+        'stripe_key' => $env('PROVENANCE_DISCLOSURE_STRIPE_SECRET_KEY', ''),
+        'stripe_mock_url' => $env('PROVENANCE_DISCLOSURE_STRIPE_MOCK_URL', ''),
+        'live_authorized' => $boolean('COMMERCE_LIVE_AUTHORIZED', false),
+    ],
     'communications' => [
         'outbound_enabled' => $boolean('OUTBOUND_MAIL_ENABLED', false),
         'identities' => [
@@ -157,6 +166,36 @@ return [
         'session_absolute_hours' => (int) $env('ADMIN_SESSION_ABSOLUTE_HOURS', '12'),
         'login_max_attempts' => (int) $env('ADMIN_LOGIN_MAX_ATTEMPTS', '5'),
         'login_lockout_minutes' => (int) $env('ADMIN_LOGIN_LOCKOUT_MINUTES', '15'),
+    ],
+    // Organic customer acquisition (Phase 12): platform adapters, social listening,
+    // campaigns. api_bases overrides are loopback-only, for tests/acquisition.php's
+    // fixtures -- every default inside PlatformAdapterRegistry is the platform's real,
+    // documented API origin.
+    'acquisition' => [
+        // What one search/listening call against a given platform actually costs, in cents --
+        // 0 is the real, honest value for every platform here except X, which has no free
+        // tier for new developers at all (see docs/acquisition-platforms.md). Reserved against
+        // the same operating-budget ceilings every other billable capability already uses,
+        // before the platform is ever called, exactly like research.cost_cents_per_query.
+        'listening_cost_cents_per_call' => [
+            'bluesky' => 0.0,
+            'mastodon' => 0.0,
+            'reddit' => 0.0,
+            'forum' => 0.0,
+            'youtube' => 0.0,
+            'x' => (float) $env('X_SEARCH_COST_CENTS_PER_CALL', '0.5'),
+        ],
+        'api_bases' => [
+            'bluesky' => $env('BLUESKY_API_BASE', ''),
+            'reddit_api' => $env('REDDIT_API_BASE', ''),
+            'reddit_auth' => $env('REDDIT_AUTH_BASE', ''),
+            'facebook' => $env('FACEBOOK_API_BASE', ''),
+            'instagram' => $env('INSTAGRAM_API_BASE', ''),
+            'pinterest' => $env('PINTEREST_API_BASE', ''),
+            'youtube' => $env('YOUTUBE_API_BASE', ''),
+            'linkedin' => $env('LINKEDIN_API_BASE', ''),
+            'x' => $env('X_API_BASE', ''),
+        ],
     ],
 ];
 

@@ -212,6 +212,12 @@ try {
         $app->container()->get(\LjHoliday\App\Business\EngineeringTicketRepository::class),
         $app->container()->get(\LjHoliday\App\Business\PageViewRepository::class),
         $app->container()->get(\LjHoliday\App\Commerce\OrderRepository::class),
+        $app->container()->get(\LjHoliday\App\Business\BusinessRepository::class),
+        $app->container()->get(\LjHoliday\App\Business\SocialAccountRepository::class),
+        $app->container()->get(\LjHoliday\App\Business\DiscoveryRepository::class),
+        $app->container()->get(\LjHoliday\App\Business\CampaignRepository::class),
+        $app->container()->get(\LjHoliday\App\Business\CommunityRepository::class),
+        $app->container()->get(\LjHoliday\App\Business\ReferralRepository::class),
     );
 
     $originalProviderUnavailableNotified = $settings->get('provider_unavailable_notified');
@@ -251,7 +257,7 @@ try {
     // timing rather than inferred from an earlier scenario's leftover state. ---
     $administrativeExpenses = $app->container()->get(\LjHoliday\App\Business\AdministrativeExpenseRepository::class);
     $exactCommittedTotal = $proposals->committedTotalCents()
-        + (float) $ledger->totalsExcludingSource('shelfpress')['expense_cents']
+        + (float) $ledger->totalsExcludingSources(['shelfpress', 'provenance_disclosure'])['expense_cents']
         + $administrativeExpenses->totalCents();
     $settings->set('total_operating_capital_cents', (string) $exactCommittedTotal);
     $settings->set('capital_depleted_notified_for', '__owner-notif-test-sentinel-simultaneous__');

@@ -51,7 +51,7 @@ final class CommercialResearchService
 
         $dailyBudgetCents = (float) $this->settings->get('ai_daily_budget_cents', '0');
         $totalCapitalCents = (float) $this->settings->get('total_operating_capital_cents', '0');
-        $ledgerExpenseCents = (float) $this->ledger->totalsExcludingSource('shelfpress')['expense_cents'];
+        $ledgerExpenseCents = (float) $this->ledger->totalsExcludingSources(['shelfpress', 'provenance_disclosure'])['expense_cents'];
         $taskContext = ['query' => $query, 'objective_id' => $objectiveId];
 
         $proposalId = $this->proposals->reserve(

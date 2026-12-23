@@ -71,4 +71,27 @@ final class OperationalSettings
     {
         return $this->get('shelfpress_reconciliation_enabled', 'false') === 'true';
     }
+
+    /** Independent of suspension and of every other activation control, for the same reason. Gates SocialListeningService's own search activity, never publication. */
+    public function isSocialListeningEnabled(): bool
+    {
+        return $this->get('social_listening_enabled', 'false') === 'true';
+    }
+
+    /** Independent of suspension and of every other activation control, for the same reason. Gates actually publishing or replying on a social platform; listening works independently of this. */
+    public function isSocialPublicationEnabled(): bool
+    {
+        return $this->get('social_publication_enabled', 'false') === 'true';
+    }
+
+    /**
+     * Independent of suspension and of every other activation control, for the same reason as
+     * isShelfpressReconciliationEnabled(): Provenance Disclosure is a standalone business
+     * LJHoliday does not require; reconciling its Stripe transactions is read-only, but it is
+     * still a recurring external request LJHoliday has no need to make until the owner opts in.
+     */
+    public function isProvenanceDisclosureReconciliationEnabled(): bool
+    {
+        return $this->get('provenance_disclosure_reconciliation_enabled', 'false') === 'true';
+    }
 }

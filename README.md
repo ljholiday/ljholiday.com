@@ -24,6 +24,8 @@ composer test:admin-auth
 composer test:admin-dashboard
 composer test:owner-notifications
 composer test:shelfpress
+composer test:provenance-disclosure
+composer test:acquisition
 composer test:e2e
 ```
 
@@ -254,7 +256,7 @@ commercial contact" below).
   (default 15) — a lockout that blocks the *correct* password too, not just
   wrong guesses. The table prunes its own rows older than 24 hours on every
   write; no separate scheduled task is needed for it.
-- The dashboard itself (`AdminDashboardController`) is five pages sharing one
+- The dashboard itself (`AdminDashboardController`) is six pages sharing one
   header (`templates/admin/_header.php`: operating-status badge, last/next
   reasoning cycle, suspend/resume), not one scrolling page: **Financials**
   (`/admin`, `/admin/financials` — revenue, expenses, net profit, remaining
@@ -263,7 +265,13 @@ commercial contact" below).
   **Activity** (`/admin/activity` — objectives, opportunities, recent
   decisions/actions, recent research evidence, the general activity log),
   **Commerce** (`/admin/commerce` — products, prospects, paid orders,
-  refunds, recent correspondence), **Infrastructure**
+  refunds, recent correspondence), **Acquisition** (`/admin/acquisition` —
+  Phase 12: every business's connected social accounts and health,
+  campaigns with their own CAC/revenue attribution, open discoveries, open
+  conversations, recent referral links, and every queued publication —
+  `AdminAcquisitionController` gives the owner the two acquisition
+  activation toggles plus per-account suspend/resume and per-campaign
+  pause/terminate), **Infrastructure**
   (`/admin/infrastructure` — system load, memory, disk, queue health,
   provider configuration/reachability), and **Controls**
   (`/admin/controls` — suspend/resume, AI daily budget, total operating
@@ -477,14 +485,38 @@ ledger entries attributed to no LJHoliday product.
   original creation-time watermark passed it by is still caught, and only
   the delta since the last recorded refund amount is ever added, so a
   partial-then-full refund is never double-counted.
-- `LedgerRepository::totalsExcludingSource('shelfpress')` keeps Shelfpress's
-  reconciled history out of the figure Phase 4's $100 operating-capital
-  ceiling checks against.
+- `LedgerRepository::totalsExcludingSources(['shelfpress', 'provenance_disclosure'])`
+  keeps every standalone business's reconciled history out of the figure
+  Phase 4's $100 operating-capital ceiling checks against.
 - `bin/console shelfpress:reconcile PAYMENT_INTENT_ID` — refuses the same
   way the scheduled sweep does while `shelfpress_reconciliation_enabled`
   is false.
 - `composer test:shelfpress` runs it against the loopback Stripe fixture;
   no connection to Shelfpress's own application or database is made.
+
+## Provenance Disclosure reconciliation (Phase 12f)
+
+The same pattern, extended to a second, fully independent business:
+Provenance Disclosure's own Checkout Session creation (in
+`provenancedisclosure.local`, a separate application with no database of
+its own) now tags every transaction with
+`metadata.store_product = 'provenance_disclosure_v1'`, plus an optional
+`metadata.ljh_ref` carrying an acquisition attribution token when the
+visitor arrived via a link LJHoliday published.
+
+- `ProvenanceDisclosureReconciliationService::reconcileOne|reconcileRecent|recheckRefunds`,
+  `ReconcileProvenanceDisclosureHandler` (`provenance_disclosure.reconcile`)
+  — identical structure to Shelfpress's, against its own, separately
+  configured `ProvenanceDisclosureStripeGateway`
+  (`PROVENANCE_DISCLOSURE_STRIPE_SECRET_KEY`), since whether the two
+  businesses actually share one Stripe account is an open question,
+  resolved the same way: every search is a safe no-op if they do not.
+- `bin/console provenance_disclosure:reconcile PAYMENT_INTENT_ID` and
+  `bin/console stripe:verify` (which also checks this second gateway, when
+  a key is configured) follow the same refuse-while-disabled pattern.
+- `composer test:provenance-disclosure` runs it against the loopback
+  Stripe fixture; no connection to Provenance Disclosure's own application
+  is made.
 
 ## End-to-end acceptance (Phase 6)
 

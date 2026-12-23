@@ -24,13 +24,16 @@ final class CheckoutService
     }
 
     /** @param array<string, mixed> $product as returned by ProductRepository::find() */
-    public function create(array $product, string $remoteAddress): string
+    public function create(array $product, string $remoteAddress, string $ljref = ''): string
     {
         if (!$this->stripe->checkoutEnabled()) {
             throw new RuntimeException('Checkout is disabled.');
         }
         if ($product['status'] !== 'published' || $product['product_type'] !== self::PRODUCT_TYPE) {
             throw new DomainException('This product is not available for purchase.');
+        }
+        if (!preg_match('/^[a-f0-9]{0,64}$/D', $ljref)) {
+            $ljref = '';
         }
 
         $metadata = $product['metadata'];
@@ -52,8 +55,8 @@ final class CheckoutService
             'payment_method_types' => ['card'],
             'allow_promotion_codes' => false,
             'billing_address_collection' => 'required',
-            'metadata' => ['ljholiday_product_id' => $product['id'], 'ljholiday_order_id' => $order['id']],
-            'payment_intent_data' => ['metadata' => ['ljholiday_product_id' => $product['id'], 'ljholiday_order_id' => $order['id']]],
+            'metadata' => ['ljholiday_product_id' => $product['id'], 'ljholiday_order_id' => $order['id'], 'ljh_ref' => $ljref],
+            'payment_intent_data' => ['metadata' => ['ljholiday_product_id' => $product['id'], 'ljholiday_order_id' => $order['id'], 'ljh_ref' => $ljref]],
             'success_url' => $this->appUrl . '/orders/' . $order['access_key'] . '?session_id={CHECKOUT_SESSION_ID}',
             'cancel_url' => $this->appUrl . '/' . $slug,
         ], ['idempotency_key' => 'ljholiday-checkout-' . $order['access_key']]);

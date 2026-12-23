@@ -65,7 +65,7 @@ final class AgentService
 
         $dailyBudgetCents = (float) $this->settings->get('ai_daily_budget_cents', '0');
         $totalCapitalCents = (float) $this->settings->get('total_operating_capital_cents', '0');
-        $ledgerExpenseCents = (float) $this->ledger->totalsExcludingSource('shelfpress')['expense_cents'];
+        $ledgerExpenseCents = (float) $this->ledger->totalsExcludingSources(['shelfpress', 'provenance_disclosure'])['expense_cents'];
         // Administrative/diagnostic provider calls (bin/console model:diagnostic,
         // administrative:record) are real spend against this same ceiling, even though they
         // never create an agent_proposals row of their own.

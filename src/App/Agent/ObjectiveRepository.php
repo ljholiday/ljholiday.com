@@ -13,10 +13,19 @@ final class ObjectiveRepository
     {
     }
 
-    public function create(string $description, int $priority = 0): int
+    /**
+     * $businessId defaults to the LJHoliday business itself -- every objective before
+     * multi-business support existed was always LJHoliday's own, so every call site that does
+     * not yet name a business (every one of them before Phase 12) keeps that exact behavior
+     * unchanged.
+     */
+    public function create(string $description, int $priority = 0, ?int $businessId = null): int
     {
-        $statement = $this->db->prepare('INSERT INTO objectives (description, priority) VALUES (?, ?)');
-        $statement->execute([$description, $priority]);
+        $statement = $this->db->prepare(
+            "INSERT INTO objectives (description, priority, business_id)
+             VALUES (?, ?, COALESCE(?, (SELECT id FROM businesses WHERE slug = 'ljholiday')))",
+        );
+        $statement->execute([$description, $priority, $businessId]);
 
         return (int) $this->db->lastInsertId();
     }

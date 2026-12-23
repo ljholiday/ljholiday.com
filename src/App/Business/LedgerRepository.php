@@ -86,22 +86,25 @@ final class LedgerRepository
     }
 
     /**
-     * Same shape as totals(), with one source's entries left out. Used to keep a pre-existing,
-     * independently-run business's reconciled history (source='shelfpress') out of the
-     * autonomous agent's own $100 operating-capital ceiling -- that cap bounds what the agent
-     * itself spends, not a storefront it does not control and never fulfills for.
+     * Same shape as totals(), with one or more sources' entries left out. Used to keep every
+     * pre-existing, independently-run business's reconciled history (source='shelfpress',
+     * source='provenance_disclosure') out of the autonomous agent's own $100 operating-capital
+     * ceiling -- that cap bounds what the agent itself spends, not a storefront it does not
+     * control and never fulfills for.
      *
+     * @param list<string> $sources
      * @return array{revenue_cents: int, expense_cents: int, net_cents: int}
      */
-    public function totalsExcludingSource(string $source): array
+    public function totalsExcludingSources(array $sources): array
     {
+        $placeholders = implode(',', array_fill(0, count($sources), '?'));
         $statement = $this->db->prepare(
             "SELECT
                 SUM(CASE WHEN entry_type = 'revenue' THEN amount_cents ELSE 0 END) AS revenue_cents,
                 SUM(CASE WHEN entry_type = 'expense' THEN amount_cents ELSE 0 END) AS expense_cents
-             FROM ledger_entries WHERE source != ?",
+             FROM ledger_entries WHERE source NOT IN ({$placeholders})",
         );
-        $statement->execute([$source]);
+        $statement->execute($sources);
         $row = $statement->fetch();
 
         $revenue = (int) ($row['revenue_cents'] ?? 0);

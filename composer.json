@@ -30,11 +30,13 @@
         "test:admin-dashboard": "php tests/admin_dashboard.php",
         "test:owner-notifications": "php tests/owner_notifications.php",
         "test:shelfpress": "php tests/shelfpress.php",
+        "test:provenance-disclosure": "php tests/provenance_disclosure.php",
         "test:stripe-verify": "php tests/stripe_verify.php",
         "test:artifact-generation": "php tests/artifact_generation.php",
         "test:reasoning-architecture": "php tests/reasoning_architecture.php",
         "test:site-presentation": "php tests/site_presentation.php",
         "test:mandate-capabilities": "php tests/mandate_capabilities.php",
+        "test:acquisition": "php tests/acquisition.php",
         "test:e2e": "php tests/e2e.php"
     },
     "config": {

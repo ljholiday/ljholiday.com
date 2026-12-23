@@ -35,6 +35,8 @@ use LjHoliday\App\Tasks\Handlers\PruneActivityLogHandler;
 use LjHoliday\App\Tasks\Handlers\ReconcileOrdersHandler;
 use LjHoliday\App\Tasks\Handlers\ReconcileShelfpressHandler;
 use LjHoliday\App\Tasks\Handlers\SendOutboundMailHandler;
+use LjHoliday\App\Tasks\Handlers\SocialAccountHealthCheckHandler;
+use LjHoliday\App\Tasks\Handlers\SocialPublishHandler;
 use LjHoliday\App\Tasks\TaskQueue;
 
 if (PHP_SAPI !== 'cli') {
@@ -331,6 +333,24 @@ $commands = [
         return 0;
     },
 
+    'provenance_disclosure:reconcile' => static function (array $args) use ($app): int {
+        $paymentIntentId = $args[0] ?? null;
+        if ($paymentIntentId === null) {
+            fwrite(STDERR, "Usage: provenance_disclosure:reconcile PAYMENT_INTENT_ID\n");
+
+            return 64;
+        }
+        if (!$app->container()->get(OperationalSettings::class)->isProvenanceDisclosureReconciliationEnabled()) {
+            fwrite(STDERR, "Provenance Disclosure reconciliation is disabled (provenance_disclosure_reconciliation_enabled=false). Enable it first: php bin/console settings:set provenance_disclosure_reconciliation_enabled true\n");
+
+            return 1;
+        }
+        $matched = $app->container()->get(\LjHoliday\App\Commerce\ProvenanceDisclosureReconciliationService::class)->reconcileOne($paymentIntentId);
+        echo $matched ? "Reconciled {$paymentIntentId}.\n" : "{$paymentIntentId} is not a Provenance Disclosure transaction.\n";
+
+        return 0;
+    },
+
     'agent:uncertain' => static function () use ($app): int {
         foreach ($app->container()->get(AgentProposalRepository::class)->uncertain() as $proposal) {
             printf(
@@ -517,9 +537,12 @@ $commands = [
             $app->container()->get(IngestMailHandler::class),
             $app->container()->get(AgentReasoningHandler::class),
             $app->container()->get(ReconcileShelfpressHandler::class),
+            $app->container()->get(\LjHoliday\App\Tasks\Handlers\ReconcileProvenanceDisclosureHandler::class),
             $app->container()->get(OwnerNotificationImmediateHandler::class),
             $app->container()->get(OwnerNotificationSixHourlyHandler::class),
             $app->container()->get(OwnerNotificationDailyHandler::class),
+            $app->container()->get(SocialPublishHandler::class),
+            $app->container()->get(SocialAccountHealthCheckHandler::class),
         ];
         $dispatcher = new Dispatcher(
             $pdo,
@@ -659,6 +682,9 @@ $commands = [
             'CHECKOUT_ENABLED is false (commerce)' => (bool) $app->config('commerce.checkout_enabled') === false,
             'COMMERCE_LIVE_AUTHORIZED is false (live payment)' => (bool) $app->config('commerce.live_authorized') === false,
             'shelfpress_reconciliation_enabled is false (Shelfpress reconciliation)' => $settings->isShelfpressReconciliationEnabled() === false,
+            'provenance_disclosure_reconciliation_enabled is false (Provenance Disclosure reconciliation)' => $settings->isProvenanceDisclosureReconciliationEnabled() === false,
+            'social_listening_enabled is false (social listening)' => $settings->isSocialListeningEnabled() === false,
+            'social_publication_enabled is false (social publication)' => $settings->isSocialPublicationEnabled() === false,
         ];
 
         $failed = false;
@@ -819,6 +845,46 @@ $commands = [
             . "configured scopes instead. See docs/deployment.md Section 9 for the full, minimum\n"
             . "permission set this application needs.\n";
 
+        // Provenance Disclosure has its own, fully separate Stripe configuration (a different
+        // account is an open question, not an assumption) -- checked here as a second,
+        // independent client only when a key for it is actually configured; entirely optional
+        // until provenance_disclosure_reconciliation_enabled is turned on.
+        $pdKey = (string) $app->config('provenance_disclosure.stripe_key');
+        if ($pdKey === '') {
+            echo "\nskip Provenance Disclosure Stripe checks (PROVENANCE_DISCLOSURE_STRIPE_SECRET_KEY is empty; not required until provenance_disclosure_reconciliation_enabled is turned on)\n";
+
+            return $failed ? 1 : 0;
+        }
+
+        try {
+            $pdClient = $app->container()->get(\LjHoliday\App\Commerce\ProvenanceDisclosureStripeGateway::class)->client();
+        } catch (Throwable $error) {
+            fwrite(STDERR, "\nFAIL could not construct a Provenance Disclosure Stripe client: {$error->getMessage()}\n");
+
+            return 1;
+        }
+
+        $pdReads = [
+            'Payment Intents: read (Provenance Disclosure reconciliation)' => static fn () => $pdClient->paymentIntents->all(['limit' => 1]),
+            'Charges: read (Provenance Disclosure reconciliation)' => static fn () => $pdClient->charges->all(['limit' => 1]),
+            'Balance Transactions: read (Provenance Disclosure reconciliation)' => static fn () => $pdClient->balanceTransactions->all(['limit' => 1]),
+        ];
+        echo "\n";
+        foreach ($pdReads as $label => $call) {
+            try {
+                $call();
+                printf("%-4s %s\n", 'ok', $label);
+            } catch (\Stripe\Exception\PermissionException $error) {
+                printf("%-4s %s (%s)\n", 'FAIL', $label, $error->getMessage());
+                $failed = true;
+            } catch (\Stripe\Exception\AuthenticationException $error) {
+                printf("%-4s %s (%s)\n", 'FAIL', $label, $error->getMessage());
+                $failed = true;
+            } catch (\Stripe\Exception\ApiErrorException $error) {
+                printf("%-4s %s (unable to determine: %s)\n", '????', $label, $error->getMessage());
+            }
+        }
+
         return $failed ? 1 : 0;
     },
 
@@ -876,6 +942,137 @@ $commands = [
         }
         $repository->resolve((int) $id, $summary);
         echo "Resolved ticket #{$id}.\n";
+
+        return 0;
+    },
+
+    'business:list' => static function () use ($app): int {
+        foreach ($app->container()->get(\LjHoliday\App\Business\BusinessRepository::class)->all() as $business) {
+            printf("#%-4d %-24s %-32s local=%s %s\n", $business['id'], $business['slug'], $business['name'], $business['has_local_integration'] ? 'yes' : 'no', $business['status']);
+        }
+
+        return 0;
+    },
+
+    'business:create' => static function (array $args) use ($app): int {
+        [$slug, $name, $websiteUrl] = $args + [null, null, null];
+        if ($slug === null || $name === null || $websiteUrl === null) {
+            fwrite(STDERR, "Usage: business:create SLUG \"NAME\" WEBSITE_URL\n");
+
+            return 64;
+        }
+        $id = $app->container()->get(\LjHoliday\App\Business\BusinessRepository::class)->create($slug, $name, $websiteUrl);
+        echo "Created business #{$id} ({$slug}).\n";
+
+        return 0;
+    },
+
+    // Identities are never created by an agent action -- only the owner, from the command line,
+    // establishes who is speaking for a business in public.
+    'identity:list' => static function () use ($app): int {
+        foreach ($app->container()->get(\LjHoliday\App\Business\IdentityRepository::class)->all() as $identity) {
+            printf("#%-4d %-24s %-32s %-20s %s\n", $identity['id'], $identity['email'], "{$identity['first_name']} {$identity['last_name']}", $identity['classification'], $identity['status']);
+        }
+
+        return 0;
+    },
+
+    'identity:create' => static function (array $args) use ($app): int {
+        [$firstName, $lastName, $email, $classification] = $args + [null, null, null, null];
+        if ($firstName === null || $lastName === null || $email === null || $classification === null) {
+            fwrite(STDERR, "Usage: identity:create FIRST_NAME LAST_NAME EMAIL test|business_representative\n");
+
+            return 64;
+        }
+        $id = $app->container()->get(\LjHoliday\App\Business\IdentityRepository::class)->create($firstName, $lastName, $email, $classification);
+        echo "Created identity #{$id} ({$email}).\n";
+
+        return 0;
+    },
+
+    'identity:affiliate' => static function (array $args) use ($app): int {
+        [$identityId, $businessSlug, $role] = $args + [null, null, 'representative'];
+        if ($identityId === null || $businessSlug === null) {
+            fwrite(STDERR, "Usage: identity:affiliate IDENTITY_ID BUSINESS_SLUG [role]\n");
+
+            return 64;
+        }
+        $business = $app->container()->get(\LjHoliday\App\Business\BusinessRepository::class)->findBySlug($businessSlug);
+        if ($business === null) {
+            fwrite(STDERR, "No business with slug: {$businessSlug}\n");
+
+            return 1;
+        }
+        $app->container()->get(\LjHoliday\App\Business\IdentityRepository::class)->affiliate((int) $identityId, (int) $business['id'], $role);
+        echo "Affiliated identity #{$identityId} with {$businessSlug} as {$role}.\n";
+
+        return 0;
+    },
+
+    // The only place a platform credential is ever named: it goes straight into
+    // credential_env_ref as an .env variable *name*, never a secret value, and the secret
+    // itself is read from the environment at call time -- it never passes through this
+    // command, the database, or any agent action.
+    'social:account:add' => static function (array $args) use ($app): int {
+        [$identityId, $businessSlug, $platformKey, $handle, $credentialEnvRef, $baseUrl] = $args + [null, null, null, null, null, null];
+        if ($identityId === null || $businessSlug === null || $platformKey === null || $handle === null) {
+            fwrite(STDERR, "Usage: social:account:add IDENTITY_ID BUSINESS_SLUG PLATFORM_KEY HANDLE [CREDENTIAL_ENV_REF] [PLATFORM_BASE_URL]\n");
+
+            return 64;
+        }
+        $business = $app->container()->get(\LjHoliday\App\Business\BusinessRepository::class)->findBySlug($businessSlug);
+        if ($business === null) {
+            fwrite(STDERR, "No business with slug: {$businessSlug}\n");
+
+            return 1;
+        }
+        $id = $app->container()->get(\LjHoliday\App\Business\SocialAccountRepository::class)->create(
+            (int) $identityId, (int) $business['id'], $platformKey, $handle, $baseUrl, $credentialEnvRef,
+        );
+        echo "Created social account #{$id} ({$platformKey}:{$handle}), status=disabled until verified.\n";
+
+        return 0;
+    },
+
+    'social:account:list' => static function () use ($app): int {
+        foreach ($app->container()->get(\LjHoliday\App\Business\SocialAccountRepository::class)->all() as $account) {
+            printf("#%-4d %-10s %-10s %-24s %s\n", $account['id'], $account['status'], $account['platform_key'], $account['display_handle'], $account['last_error'] ?? '');
+        }
+
+        return 0;
+    },
+
+    'social:account:verify' => static function (array $args) use ($app): int {
+        $accounts = $app->container()->get(\LjHoliday\App\Business\SocialAccountRepository::class);
+        $account = $accounts->find((int) ($args[0] ?? 0));
+        if ($account === null) {
+            fwrite(STDERR, "No social account #{$args[0]}.\n");
+
+            return 1;
+        }
+        $result = $app->container()->get(\LjHoliday\App\Acquisition\PlatformAdapterRegistry::class)->resolve($account['platform_key'])->verifyAccount($account);
+        if ($result['verified']) {
+            $accounts->markVerified((int) $account['id']);
+            echo "Verified. Account #{$account['id']} is now active.\n";
+
+            return 0;
+        }
+        $accounts->markFailed((int) $account['id'], 'needs_reauth', $result['error'] ?? 'Verification failed.');
+        fwrite(STDERR, 'Verification failed: ' . ($result['error'] ?? 'unknown error') . "\n");
+
+        return 1;
+    },
+
+    'social:account:disable' => static function (array $args) use ($app): int {
+        $app->container()->get(\LjHoliday\App\Business\SocialAccountRepository::class)->disable((int) ($args[0] ?? 0));
+        echo "Disabled social account #{$args[0]}.\n";
+
+        return 0;
+    },
+
+    'social:account:resume' => static function (array $args) use ($app): int {
+        $app->container()->get(\LjHoliday\App\Business\SocialAccountRepository::class)->resume((int) ($args[0] ?? 0));
+        echo "Account #{$args[0]} moved to needs_reauth; run social:account:verify next.\n";
 
         return 0;
     },

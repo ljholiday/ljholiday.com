@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use LjHoliday\App\Controller\AdminAcquisitionController;
 use LjHoliday\App\Controller\AdminAuthController;
 use LjHoliday\App\Controller\AdminControlsController;
 use LjHoliday\App\Controller\AdminDashboardController;
@@ -39,6 +40,13 @@ return static function (Application $app): void {
     $app->router()->post('/admin/controls/budget', [AdminControlsController::class, 'setBudget'], 'admin.controls.budget');
     $app->router()->post('/admin/controls/objectives', [AdminControlsController::class, 'createObjective'], 'admin.controls.objectives.create');
     $app->router()->post('/admin/controls/objectives/{id}', [AdminControlsController::class, 'updateObjective'], 'admin.controls.objectives.update');
+    $app->router()->get('/admin/acquisition', [AdminDashboardController::class, 'acquisition'], 'admin.acquisition');
+    $app->router()->post('/admin/acquisition/listening', [AdminAcquisitionController::class, 'setListeningEnabled'], 'admin.acquisition.listening');
+    $app->router()->post('/admin/acquisition/publication', [AdminAcquisitionController::class, 'setPublicationEnabled'], 'admin.acquisition.publication');
+    $app->router()->post('/admin/acquisition/accounts/{id}/disable', [AdminAcquisitionController::class, 'disableAccount'], 'admin.acquisition.accounts.disable');
+    $app->router()->post('/admin/acquisition/accounts/{id}/resume', [AdminAcquisitionController::class, 'resumeAccount'], 'admin.acquisition.accounts.resume');
+    $app->router()->post('/admin/acquisition/campaigns/{id}/pause', [AdminAcquisitionController::class, 'pauseCampaign'], 'admin.acquisition.campaigns.pause');
+    $app->router()->post('/admin/acquisition/campaigns/{id}/terminate', [AdminAcquisitionController::class, 'terminateCampaign'], 'admin.acquisition.campaigns.terminate');
 
     // Registered before the catch-all below so a product can never be slugged "website".
     $app->router()->get('/website', [WebsiteController::class, 'index'], 'website.index');
