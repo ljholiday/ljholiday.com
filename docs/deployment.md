@@ -46,11 +46,21 @@ Stripe account to charge against) — see "Independent activation controls".
 
 ## 2. Environment and dependency preflight
 
+`vendor/` is committed (see `ENGINEERING.md`'s shared-hosting standard:
+production receives a complete, runnable app and never needs to run
+Composer itself) -- running `composer install` against it anyway does
+nothing useful and only rewrites a handful of its own generated files
+(`vendor/composer/installed.json`, `autoload_static.php`, ...) with this
+install's own timestamp and absolute path, leaving them permanently
+"modified" against git for no functional reason. Composer runs only in
+development, when a dependency actually changes; its result (`vendor/`
+and `composer.lock`) is committed as part of that same change, and
+production simply receives it.
+
 Before relying on the environment at all:
 
 ```bash
 php --version          # must be 8.2 or newer
-composer install --no-dev --optimize-autoloader
 php bin/console preflight
 ```
 
@@ -126,7 +136,6 @@ cd /path/to/ljholiday.com
 git fetch origin
 git log HEAD..origin/main --oneline   # review what is about to be applied
 git pull --ff-only origin main
-composer install --no-dev --optimize-autoloader
 php bin/console migrate:status        # see step 3 above for the full migration procedure
 php bin/console migrate:up
 php bin/console preflight
@@ -147,7 +156,6 @@ sudo systemctl reload php8.2-fpm      # adjust to the host's actual service name
 cd /path/to/ljholiday.com
 git fetch origin
 git checkout <last-known-good-commit>   # or: git reset --hard <sha>, with the same caution
-composer install --no-dev --optimize-autoloader
 php bin/console preflight
 ```
 
@@ -257,8 +265,9 @@ start spending, start publishing) only they can make.
   only on the `ljholiday` schema itself (never a wildcard grant).
 - [ ] **Initial deployment.** GreenGeeks (or the chosen host) deployment
   access; `git pull --ff-only origin main` works from the production
-  checkout; `composer install --no-dev` succeeds; `migrate:up` applies
-  cleanly; `preflight` and `verify:suspended` both pass (Sections 2–6).
+  checkout, giving a complete app including `vendor/` with no Composer
+  step of its own; `migrate:up` applies cleanly; `preflight` and
+  `verify:suspended` both pass (Sections 2–6).
 - [ ] **Cron.** `queue:work` scheduled at the host's shortest allowed
   interval (Section 5).
 - [ ] **Commerce (Phase 2), when ready to accept payment:** a restricted
