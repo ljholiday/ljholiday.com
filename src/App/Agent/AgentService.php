@@ -45,8 +45,11 @@ final class AgentService
      *
      * @param array<string, mixed> $context caller-supplied and trusted; shown to the model for
      *     reference, but also the sole source the executor uses for any recipient field
+     * @param ?int $objectiveId the objective this call is reasoning about, if any -- recorded
+     *     on the proposal so a later cycle can see and detect repetition in this objective's
+     *     own history specifically, never another's; null for an ad-hoc call with no objective
      */
-    public function act(string $taskType, string $prompt, array $context, ModelTier $tier = ModelTier::Frontier): array
+    public function act(string $taskType, string $prompt, array $context, ModelTier $tier = ModelTier::Frontier, ?int $objectiveId = null): array
     {
         if ($this->settings->isSuspended()) {
             throw new DomainException('The owner has suspended discretionary activity.');
@@ -72,6 +75,7 @@ final class AgentService
             $dailyBudgetCents,
             $totalCapitalCents,
             $ledgerExpenseCents + $administrativeCostCents,
+            $objectiveId,
         );
 
         try {

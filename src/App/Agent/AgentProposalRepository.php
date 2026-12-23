@@ -42,6 +42,7 @@ final class AgentProposalRepository
         float $dailyBudgetCents,
         float $totalCapitalCents,
         float $otherCommittedTotalCents,
+        ?int $objectiveId = null,
     ): int {
         $lock = $this->db->prepare('SELECT GET_LOCK(?, 5)');
         $lock->execute([self::BUDGET_LOCK_NAME]);
@@ -72,10 +73,10 @@ final class AgentProposalRepository
             }
 
             $insert = $this->db->prepare(
-                "INSERT INTO agent_proposals (task_type, context, provider, model, cost_cents, status)
-                 VALUES (?, ?, ?, '', ?, 'proposed')",
+                "INSERT INTO agent_proposals (task_type, objective_id, context, provider, model, cost_cents, status)
+                 VALUES (?, ?, ?, ?, '', ?, 'proposed')",
             );
-            $insert->execute([$taskType, json_encode($context, JSON_THROW_ON_ERROR), $provider, $estimatedMaxCostCents]);
+            $insert->execute([$taskType, $objectiveId, json_encode($context, JSON_THROW_ON_ERROR), $provider, $estimatedMaxCostCents]);
 
             return (int) $this->db->lastInsertId();
         } finally {
@@ -232,6 +233,24 @@ final class AgentProposalRepository
     {
         $statement = $this->db->prepare('SELECT * FROM agent_proposals ORDER BY id DESC LIMIT ?');
         $statement->bindValue(1, $limit, PDO::PARAM_INT);
+        $statement->execute();
+
+        return $statement->fetchAll();
+    }
+
+    /**
+     * This objective's own proposal history, most recent first, never mixed with another
+     * objective's: what a reasoning cycle needs to see its own prior rejections, failures and
+     * action details, and the sole source used to detect repeated equivalent rejections --
+     * each independent objective's repetition streak is only ever computed from its own rows.
+     *
+     * @return list<array<string, mixed>>
+     */
+    public function recentForObjective(int $objectiveId, int $limit = 10): array
+    {
+        $statement = $this->db->prepare('SELECT * FROM agent_proposals WHERE objective_id = ? ORDER BY id DESC LIMIT ?');
+        $statement->bindValue(1, $objectiveId, PDO::PARAM_INT);
+        $statement->bindValue(2, $limit, PDO::PARAM_INT);
         $statement->execute();
 
         return $statement->fetchAll();
