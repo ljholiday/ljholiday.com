@@ -77,18 +77,25 @@ Every deployment that includes new migrations:
 
 ```bash
 # 1. Back up first. Never run a migration against production without a
-#    restorable backup taken immediately before it.
+#    restorable backup taken immediately before it. Also back up .env,
+#    since it is host-identity configuration with no copy in git.
+cp .env ".env.bak-$(date +%Y%m%d%H%M%S)"
 mysqldump --single-transaction --routines --triggers \
   -h "$DB_HOST" -P "$DB_PORT" -u "$DB_USERNAME" -p "$DB_DATABASE" \
   | gzip > "backups/ljholiday-$(date +%Y%m%d%H%M%S).sql.gz"
 
-# 2. See what is pending before applying it.
+# 2. Prune both to the most recent 5 -- a deployment this frequent
+#    otherwise accumulates these forever; nothing else ever removes them.
+ls -1t backups/ljholiday-*.sql.gz 2>/dev/null | tail -n +6 | xargs -r rm --
+ls -1t .env.bak-* 2>/dev/null | tail -n +6 | xargs -r rm --
+
+# 3. See what is pending before applying it.
 php bin/console migrate:status
 
-# 3. Apply.
+# 4. Apply.
 php bin/console migrate:up
 
-# 4. Confirm the application still starts clean.
+# 5. Confirm the application still starts clean.
 php bin/console preflight
 ```
 
