@@ -1,0 +1,92 @@
+<?php
+
+declare(strict_types=1);
+
+use LjHoliday\App\Acquisition\Bluesky;
+use LjHoliday\App\Business\OperationalSettings;
+
+$root = dirname(__DIR__);
+require_once $root . '/src/App/Acquisition/Bluesky.php';
+$config = require $root . '/config/organic.php';
+$command = $argv[1] ?? 'preview';
+$posts = [];
+foreach ($config['campaigns'] as $slug => $campaign) {
+    $account = $campaign['account'];
+    $identity = $config['accounts'][$account]['identity'];
+    if (!isset($config['identities'][$identity])) {
+        throw new RuntimeException('Unknown identity.');
+    }
+    $index = 0;
+    foreach ($campaign['posts'] as $id => $body) {
+        $url = $campaign['url'] . '?' . http_build_query([
+            'utm_source' => 'bluesky', 'utm_medium' => 'organic_social',
+            'utm_campaign' => $slug, 'utm_content' => $id,
+        ]);
+        $posts[$index++]["$account/$slug/$id"] = [$account, Bluesky::record($body, $url)];
+    }
+}
+$queue = array_merge(...$posts);
+if ($command === 'preview') {
+    echo json_encode($queue, JSON_THROW_ON_ERROR | JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES), PHP_EOL;
+    exit(0);
+}
+if (!in_array($command, ['install', 'tick', 'status'], true)) {
+    throw new InvalidArgumentException('Expected preview, install, tick or status.');
+}
+$app = require $root . '/bootstrap/app.php';
+$db = $app->container()->get(PDO::class);
+if ($command === 'install') {
+    $db->exec('CREATE TABLE IF NOT EXISTS organic_posts (
+        post_key VARCHAR(190) PRIMARY KEY,
+        attempted_at DATETIME NOT NULL,
+        post_text TEXT NOT NULL,
+        remote_uri VARCHAR(512) NULL
+    ) ENGINE=InnoDB');
+    exit(0);
+}
+if ($command === 'status') {
+    foreach ($db->query('SELECT * FROM organic_posts ORDER BY attempted_at') as $row) {
+        printf("%s %s %s\n", $row['attempted_at'], $row['post_key'], $row['remote_uri'] ?? 'REVIEW');
+    }
+    exit(0);
+}
+$settings = new OperationalSettings($db);
+if ($settings->isSuspended() || !$settings->isPublicationEnabled()
+    || ($_ENV['ORGANIC_ENABLED'] ?? '') !== 'true') {
+    exit(0);
+}
+if ((int) $db->query("SELECT GET_LOCK('ljholiday.organic', 0)")->fetchColumn() !== 1) {
+    exit(0);
+}
+try {
+    $blocked = $db->query('SELECT COUNT(*) FROM organic_posts
+        WHERE remote_uri IS NULL OR attempted_at > UTC_TIMESTAMP() - INTERVAL 24 HOUR');
+    if ((int) $blocked->fetchColumn() > 0) {
+        return;
+    }
+    $seen = $db->prepare('SELECT 1 FROM organic_posts WHERE post_key = ?');
+    foreach ($queue as $key => [$account, $record]) {
+        $seen->execute([$key]);
+        if ($seen->fetchColumn()) {
+            continue;
+        }
+        $prefix = $config['accounts'][$account]['secret_prefix'];
+        $did = $_ENV[$prefix . '_DID'] ?? '';
+        $password = $_ENV[$prefix . '_APP_PASSWORD'] ?? '';
+        if (($_ENV[$prefix . '_ENABLED'] ?? '') !== 'true' || !$did || !$password) {
+            continue;
+        }
+        $db->prepare('INSERT INTO organic_posts (post_key, attempted_at, post_text)
+            VALUES (?, UTC_TIMESTAMP(), ?)')->execute([$key, $record['text']]);
+        try {
+            $uri = (new Bluesky())->publish($did, $password, $record);
+        } catch (Throwable) {
+            throw new RuntimeException("Check account history before resolving $key.");
+        }
+        $db->prepare('UPDATE organic_posts SET remote_uri = ? WHERE post_key = ?')->execute([$uri, $key]);
+        echo $uri, PHP_EOL;
+        break;
+    }
+} finally {
+    $db->query("SELECT RELEASE_LOCK('ljholiday.organic')");
+}
