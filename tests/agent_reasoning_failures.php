@@ -165,6 +165,10 @@ try {
         $app->container()->get(\LjHoliday\App\Agent\Artifacts\ArtifactGeneratorRegistry::class),
         $app->container()->get(\LjHoliday\App\Business\SiteRepository::class),
         $app->container()->get(\LjHoliday\App\Business\WebsiteInspectionRepository::class),
+        $app->container()->get(\LjHoliday\App\Business\ProductPresentationRepository::class),
+        $app->container()->get(\LjHoliday\App\Business\EngineeringTicketRepository::class),
+        $app->container()->get(\LjHoliday\App\Business\PageViewRepository::class),
+        $app->container()->get(\LjHoliday\App\Commerce\OrderRepository::class),
     );
 
     // --- 1. An objective whose own reasoning fails 3 cycles in a row is blocked automatically,

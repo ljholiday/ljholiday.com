@@ -104,6 +104,33 @@ final class OrderRepository
         return $statement->fetchAll();
     }
 
+    /**
+     * How many of each product's orders actually completed, successfully paid and never
+     * reversed -- the numerator the business agent needs to compute a real conversion rate
+     * against PageViewRepository's visit counts (Section 13 of the owner's mandate), as
+     * opposed to amount_cents, which answers how much, not how many.
+     *
+     * @return array<string, int> keyed by product slug
+     */
+    public function paidCountsByProduct(): array
+    {
+        $rows = $this->db->query(
+            'SELECT p.slug AS slug, COUNT(*) AS paid_count
+             FROM orders o
+             JOIN products p ON p.id = o.product_id
+             LEFT JOIN order_reversals r ON r.order_id = o.id
+             WHERE o.paid_at IS NOT NULL AND r.order_id IS NULL
+             GROUP BY p.slug',
+        )->fetchAll();
+
+        $counts = [];
+        foreach ($rows as $row) {
+            $counts[$row['slug']] = (int) $row['paid_count'];
+        }
+
+        return $counts;
+    }
+
     /** @return list<array<string, mixed>> */
     public function recentReversals(int $limit = 25): array
     {

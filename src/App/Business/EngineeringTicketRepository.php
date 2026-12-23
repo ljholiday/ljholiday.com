@@ -1,0 +1,81 @@
+<?php
+
+declare(strict_types=1);
+
+namespace LjHoliday\App\Business;
+
+use PDO;
+
+/**
+ * The durable queue through which the business agent reports a technical limitation directly,
+ * so an engineering process can receive, prioritize and resolve it without the owner copying
+ * diagnostic text between agents. A ticket is deduplicated against any other still-open ticket
+ * with the same normalized description -- a recurring failure must inform the next decision
+ * (the agent should stop retrying what is already known to be blocked and report once, not
+ * generate a fresh ticket every reasoning cycle it recurs in), but it is never silently merged
+ * away: each report's own evidence is appended, not discarded.
+ */
+final class EngineeringTicketRepository
+{
+    public function __construct(private readonly PDO $db)
+    {
+    }
+
+    /** @return array{id: int, created: bool} the matched or newly created ticket id, and whether this call actually created it */
+    public function report(string $description, ?string $evidence, ?int $objectiveId): array
+    {
+        $dedupKey = hash('sha256', mb_strtolower(trim($description)));
+
+        $existing = $this->db->prepare(
+            "SELECT id FROM engineering_tickets WHERE dedup_key = ? AND status = 'open' LIMIT 1",
+        );
+        $existing->execute([$dedupKey]);
+        $existingId = $existing->fetchColumn();
+        if ($existingId !== false) {
+            return ['id' => (int) $existingId, 'created' => false];
+        }
+
+        $statement = $this->db->prepare(
+            'INSERT INTO engineering_tickets (objective_id, description, evidence, dedup_key, status) VALUES (?, ?, ?, ?, ?)',
+        );
+        $statement->execute([$objectiveId, $description, $evidence, $dedupKey, 'open']);
+
+        return ['id' => (int) $this->db->lastInsertId(), 'created' => true];
+    }
+
+    /** @return list<array<string, mixed>> */
+    public function open(int $limit = 50): array
+    {
+        $statement = $this->db->prepare('SELECT * FROM engineering_tickets WHERE status = \'open\' ORDER BY created_at LIMIT ' . max(1, $limit));
+        $statement->execute();
+
+        return $statement->fetchAll();
+    }
+
+    /** @return list<array<string, mixed>> */
+    public function recentlyResolved(int $limit = 10): array
+    {
+        $statement = $this->db->prepare('SELECT * FROM engineering_tickets WHERE status = \'resolved\' ORDER BY resolved_at DESC LIMIT ' . max(1, $limit));
+        $statement->execute();
+
+        return $statement->fetchAll();
+    }
+
+    public function resolve(int $id, string $resolutionSummary): void
+    {
+        $statement = $this->db->prepare(
+            "UPDATE engineering_tickets SET status = 'resolved', resolution_summary = ?, resolved_at = NOW() WHERE id = ? AND status = 'open'",
+        );
+        $statement->execute([$resolutionSummary, $id]);
+    }
+
+    /** @return array<string, mixed>|null */
+    public function find(int $id): ?array
+    {
+        $statement = $this->db->prepare('SELECT * FROM engineering_tickets WHERE id = ?');
+        $statement->execute([$id]);
+        $row = $statement->fetch();
+
+        return $row === false ? null : $row;
+    }
+}

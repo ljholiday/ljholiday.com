@@ -58,6 +58,44 @@
             <div><dt>Disk free</dt><dd><?= number_format($infrastructure['disk']['free_bytes'] / 1073741824, 1) ?> GB
                 <span class="note">of <?= number_format($infrastructure['disk']['total_bytes'] / 1073741824, 1) ?> GB</span></dd></div>
         </dl>
+
+        <h3>Open engineering tickets</h3>
+        <p class="note">The business agent's own report_technical_limitation channel: a technical
+            limitation it cannot resolve itself, reported directly rather than relayed by hand.
+            Resolve with <code>bin/console engineering:resolve ID "summary"</code>.</p>
+        <table>
+            <thead><tr><th>#</th><th>Reported</th><th>Description</th></tr></thead>
+            <tbody>
+                <?php foreach ($infrastructure['engineering_tickets']['open'] as $ticket): ?>
+                    <tr>
+                        <td><?= (int) $ticket['id'] ?></td>
+                        <td><?= htmlspecialchars((string) $ticket['created_at']) ?></td>
+                        <td><?= htmlspecialchars($ticket['description']) ?></td>
+                    </tr>
+                <?php endforeach; ?>
+                <?php if ($infrastructure['engineering_tickets']['open'] === []): ?>
+                    <tr><td colspan="3">No open tickets.</td></tr>
+                <?php endif; ?>
+            </tbody>
+        </table>
+
+        <h3>Recently resolved</h3>
+        <table>
+            <thead><tr><th>#</th><th>Resolved</th><th>Description</th><th>Resolution</th></tr></thead>
+            <tbody>
+                <?php foreach ($infrastructure['engineering_tickets']['recently_resolved'] as $ticket): ?>
+                    <tr>
+                        <td><?= (int) $ticket['id'] ?></td>
+                        <td><?= htmlspecialchars((string) $ticket['resolved_at']) ?></td>
+                        <td><?= htmlspecialchars($ticket['description']) ?></td>
+                        <td><?= htmlspecialchars((string) ($ticket['resolution_summary'] ?? '-')) ?></td>
+                    </tr>
+                <?php endforeach; ?>
+                <?php if ($infrastructure['engineering_tickets']['recently_resolved'] === []): ?>
+                    <tr><td colspan="4">None yet.</td></tr>
+                <?php endif; ?>
+            </tbody>
+        </table>
     </section>
 </main>
 </body>

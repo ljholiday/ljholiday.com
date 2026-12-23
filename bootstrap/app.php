@@ -17,6 +17,7 @@ use LjHoliday\App\Agent\ModelTier;
 use LjHoliday\App\Agent\ObjectiveRepository;
 use LjHoliday\App\Agent\OpportunityRepository;
 use LjHoliday\App\Agent\PageContentFetcher;
+use LjHoliday\App\Agent\ProductPresentationValidator;
 use LjHoliday\App\Agent\ResearchEvidenceRepository;
 use LjHoliday\App\Agent\SearchProvider;
 use LjHoliday\App\Agent\SitePresentationValidator;
@@ -24,9 +25,12 @@ use LjHoliday\App\Agent\WebsiteInspectionService;
 use LjHoliday\App\Agent\WebsiteInspector;
 use LjHoliday\App\Business\ActivityLog;
 use LjHoliday\App\Business\AdministrativeExpenseRepository;
+use LjHoliday\App\Business\EngineeringTicketRepository;
 use LjHoliday\App\Business\LedgerRepository;
 use LjHoliday\App\Business\OperationalSettings;
 use LjHoliday\App\Business\OwnerNotificationService;
+use LjHoliday\App\Business\PageViewRepository;
+use LjHoliday\App\Business\ProductPresentationRepository;
 use LjHoliday\App\Business\ProductRepository;
 use LjHoliday\App\Business\SitePageRepository;
 use LjHoliday\App\Business\SiteRepository;
@@ -132,6 +136,9 @@ $app->container()->bind(AgentActionExecutor::class, static function (Container $
         $c->get(SiteRepository::class),
         $c->get(SitePageRepository::class),
         $c->get(SitePresentationValidator::class),
+        $c->get(ProductPresentationRepository::class),
+        $c->get(ProductPresentationValidator::class),
+        $c->get(EngineeringTicketRepository::class),
     );
 });
 $app->container()->bind(AgentService::class, static function (Container $c): AgentService {
@@ -207,6 +214,10 @@ $app->container()->bind(AgentReasoningHandler::class, static function (Container
         $c->get(ArtifactGeneratorRegistry::class),
         $c->get(SiteRepository::class),
         $c->get(WebsiteInspectionRepository::class),
+        $c->get(ProductPresentationRepository::class),
+        $c->get(EngineeringTicketRepository::class),
+        $c->get(PageViewRepository::class),
+        $c->get(\LjHoliday\App\Commerce\OrderRepository::class),
     );
 });
 

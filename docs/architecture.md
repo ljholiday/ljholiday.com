@@ -812,6 +812,65 @@ presentation authority alongside sites it builds from nothing. Slugs are
 checked for collision across both products and agent-created sites in
 both directions, so the two namespaces can never overlap.
 
+## Phase 11 — Per-product presentation, engineering escalation and acquisition measurement
+
+Closes three gaps a production inspection found directly: a purchase
+page carrying only a product's name, price and a buy button; the owner
+manually relaying the agent's own flagged capability gaps to an
+engineering session; and no way to tell "no demand" apart from "no
+visitors" apart from "visitors, no sales."
+
+**Per-product commercial presentation.** The permanent storefront's
+page-level skin (Phase 10) is one visual setting shared across every
+product's purchase page — it was never, and still isn't, a place for
+product-specific sales copy. `update_product_presentation` and
+`revert_product_presentation` write a closed, bounded, insert-only
+versioned spec (`ProductPresentationSchema`/`ProductPresentationValidator`/
+`ProductPresentationRepository`) — a headline, a description, up to six
+highlights — scoped to one real product by id, distinct from
+`update_product_price`, which only sets what a customer pays, never what
+they are told. No field exists for a customer quote or testimonial, for
+the same structural reason `SitePresentationSchema` excludes that section
+type. `ProductController` reads the product's own current version and
+renders it on `product.php`/`buy.php`, taking priority over the shared
+page skin's headline/subcopy whenever one exists. `AgentReasoningHandler`
+now includes each product's own `name` and current `presentation` (or
+`null`, when none has ever been written) in context — a reasoning cycle
+that did not itself create a product can still fully evaluate and revise
+what it says, rather than knowing only a slug and a price.
+
+**Engineering escalation without owner relay.** `report_technical_limitation`
+writes to a dedicated `engineering_tickets` queue
+(`EngineeringTicketRepository`), deduplicated against any other still-open
+report describing the same limitation, separate from the general-purpose
+`note` action. `bin/console engineering:tickets` / `engineering:resolve`
+are the intake and resolution interface; open and recently-resolved
+tickets also appear on the admin dashboard's Infrastructure page and in
+the attention strip, and both are fed back into `AgentReasoningHandler`'s
+own context (`engineering_tickets.open`/`recently_resolved`), so the
+agent can avoid re-reporting what is already on file and notice a
+capability that has since been added. This closes the *reporting* loop
+end to end without the owner ever copying diagnostic text between
+agents. It does not, by itself, make *resolution* unattended: an
+engineering session (interactive, like this one, or a future scheduled
+one) still has to actually read the queue and act — a ticket sitting open
+is accurate, not a sign the mechanism failed.
+
+**Customer-acquisition measurement.** `page_views` records one
+incrementing counter per subject (a product or an agent-created site) per
+calendar day — no IP address, session id or other visitor-identifying
+data at all — via `PageViewRepository::record()`, called from
+`ProductController`/`SiteController` on every real page view.
+`OrderRepository::paidCountsByProduct()` gives the matching real
+conversion numerator. `AgentReasoningHandler`'s `products` context now
+carries each product's `views_last_7_days`, `views_all_time`,
+`paid_orders_all_time` and a `conversion_rate` that is `null` — not `0` —
+when there have been no views at all to divide by, so the reasoning
+prompt can tell a distribution problem (no views) apart from a
+presentation/positioning/pricing problem (views, no sales) rather than
+reaching for the same fix regardless of which is actually true. The same
+numbers appear on the admin dashboard's Commerce page.
+
 ## Operating authority
 
 `operational_settings.suspended` is the global switch: `bin/console suspend`

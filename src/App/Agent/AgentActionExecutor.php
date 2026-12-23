@@ -8,7 +8,9 @@ use DomainException;
 use LjHoliday\App\Agent\Artifacts\ArtifactFormatClaimDetector;
 use LjHoliday\App\Agent\Artifacts\ArtifactGeneratorRegistry;
 use LjHoliday\App\Business\ActivityLog;
+use LjHoliday\App\Business\EngineeringTicketRepository;
 use LjHoliday\App\Business\OperationalSettings;
+use LjHoliday\App\Business\ProductPresentationRepository;
 use LjHoliday\App\Business\ProductRepository;
 use LjHoliday\App\Business\SitePageRepository;
 use LjHoliday\App\Business\SiteRepository;
@@ -42,6 +44,9 @@ final class AgentActionExecutor
         'publish_site',
         'retire_site',
         'revert_site_page',
+        'update_product_presentation',
+        'revert_product_presentation',
+        'report_technical_limitation',
     ];
 
     private const PRODUCT_TYPES = ['page', 'redirect', 'digital'];
@@ -65,6 +70,9 @@ final class AgentActionExecutor
         private readonly SiteRepository $sites,
         private readonly SitePageRepository $sitePages,
         private readonly SitePresentationValidator $presentationValidator,
+        private readonly ProductPresentationRepository $productPresentations,
+        private readonly ProductPresentationValidator $productPresentationValidator,
+        private readonly EngineeringTicketRepository $engineeringTickets,
     ) {
     }
 
@@ -101,6 +109,9 @@ final class AgentActionExecutor
             'publish_site' => $this->executePublishSite($payload),
             'retire_site' => $this->executeRetireSite($payload),
             'revert_site_page' => $this->executeRevertSitePage($payload),
+            'update_product_presentation' => $this->executeUpdateProductPresentation($payload),
+            'revert_product_presentation' => $this->executeRevertProductPresentation($payload),
+            'report_technical_limitation' => $this->executeReportTechnicalLimitation($payload),
             default => throw new DomainException("Unknown agent action type: {$actionType}"),
         };
     }
@@ -629,5 +640,89 @@ final class AgentActionExecutor
         }
 
         $this->sitePages->revertToVersion((int) $site['id'], $pageSlug, $toVersion);
+    }
+
+    /**
+     * Writes a new version of a product's own commercial presentation -- headline, description,
+     * highlights -- the content a prospective customer actually reads before buying, as opposed
+     * to update_product_price, which only sets what they pay. Works on a draft or a published
+     * product: setting the content never by itself makes it visible to a real customer, since
+     * only an already-published product's page renders it at all.
+     *
+     * @param array<string, mixed> $payload
+     */
+    private function executeUpdateProductPresentation(array $payload): void
+    {
+        $slug = (string) ($payload['slug'] ?? '');
+        $spec = is_array($payload['spec'] ?? null) ? $payload['spec'] : [];
+        if ($slug === '') {
+            throw new DomainException('Updating a product presentation needs a slug.');
+        }
+
+        $product = $this->products->find($slug);
+        if ($product === null) {
+            throw new DomainException("No product is registered at slug: {$slug}");
+        }
+
+        $validatedSpec = $this->productPresentationValidator->validate($spec);
+        $this->productPresentations->addVersion((int) $product['id'], $validatedSpec);
+    }
+
+    /**
+     * Rollback is never a destructive rewrite: this always appends a new version whose spec
+     * copies the named earlier version's.
+     *
+     * @param array<string, mixed> $payload
+     */
+    private function executeRevertProductPresentation(array $payload): void
+    {
+        $slug = (string) ($payload['slug'] ?? '');
+        $toVersion = (int) ($payload['to_version'] ?? 0);
+        if ($slug === '' || $toVersion <= 0) {
+            throw new DomainException('Reverting a product presentation needs a slug and a positive to_version.');
+        }
+
+        $product = $this->products->find($slug);
+        if ($product === null) {
+            throw new DomainException("No product is registered at slug: {$slug}");
+        }
+
+        $this->productPresentations->revertToVersion((int) $product['id'], $toVersion);
+    }
+
+    /**
+     * The business agent's direct channel to report a technical limitation to an engineering
+     * process, so the owner is never the one relaying diagnostic text between agents. Always
+     * available -- never gated by research_enabled or publication_enabled, since reporting a
+     * limitation is neither commercial research nor publication, and gating it would be exactly
+     * the kind of silent, unreported capability gap this action exists to surface. Deduplicated
+     * against any other still-open ticket describing the same limitation, so a limitation that
+     * recurs every cycle produces one ticket to act on, not one per cycle.
+     *
+     * @param array<string, mixed> $payload
+     */
+    private function executeReportTechnicalLimitation(array $payload): void
+    {
+        $description = trim((string) ($payload['description'] ?? ''));
+        if ($description === '') {
+            throw new DomainException('Reporting a technical limitation needs a non-empty description.');
+        }
+
+        $evidence = isset($payload['evidence']) ? trim((string) $payload['evidence']) : null;
+        $objectiveId = $payload['objective_id'] ?? null;
+        if ($objectiveId !== null) {
+            $objectiveId = (int) $objectiveId;
+            if ($this->objectives->find($objectiveId) === null) {
+                throw new DomainException("Objective {$objectiveId} does not exist.");
+            }
+        }
+
+        $ticket = $this->engineeringTickets->report($description, $evidence !== '' ? $evidence : null, $objectiveId);
+        $this->activity->record(
+            category: 'agent',
+            summary: $ticket['created']
+                ? "Reported a technical limitation (ticket #{$ticket['id']}): {$description}"
+                : "Technical limitation already on file as open ticket #{$ticket['id']}: {$description}",
+        );
     }
 }

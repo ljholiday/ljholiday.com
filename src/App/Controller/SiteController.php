@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace LjHoliday\App\Controller;
 
 use LjHoliday\App\Agent\SitePresentationRenderer;
+use LjHoliday\App\Business\PageViewRepository;
 use LjHoliday\App\Business\SitePageRepository;
 use LjHoliday\App\Business\SiteRepository;
 use LjHoliday\Framework\Http\Request;
@@ -24,6 +25,7 @@ final class SiteController
         private readonly SiteRepository $sites,
         private readonly SitePageRepository $pages,
         private readonly SitePresentationRenderer $renderer,
+        private readonly PageViewRepository $pageViews,
         private readonly View $view,
     ) {
     }
@@ -52,6 +54,7 @@ final class SiteController
         }
 
         $spec = $current['spec'];
+        $this->pageViews->record('site', $siteSlug);
 
         return Response::html($this->view->render('sites/page', [
             'title' => (string) $site['name'],

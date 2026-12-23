@@ -34,6 +34,7 @@
         "test:artifact-generation": "php tests/artifact_generation.php",
         "test:reasoning-architecture": "php tests/reasoning_architecture.php",
         "test:site-presentation": "php tests/site_presentation.php",
+        "test:mandate-capabilities": "php tests/mandate_capabilities.php",
         "test:e2e": "php tests/e2e.php"
     },
     "config": {

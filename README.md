@@ -162,7 +162,9 @@ commercial contact" below).
   written to `storage/products/{slug}.txt`, not a path it supplies),
   `update_product_price`, `publish_product`, `retire_product`,
   `inspect_website`, `create_site`, `update_site_page`, `publish_site`,
-  `retire_site`, `revert_site_page` (Phase 10, below). Anything else, or a
+  `retire_site`, `revert_site_page` (Phase 10, below),
+  `update_product_presentation`, `revert_product_presentation`,
+  `report_technical_limitation` (Phase 11, below). Anything else, or a
   payload that fails validation, is recorded `rejected`, never run.
 - Reasoning runs on one of three independently configurable tiers —
   `frontier`, `cheap`, `in_house` (`ModelTier`/`ModelRouter`, architectural
@@ -429,6 +431,35 @@ interests, no publication quotas that reward noise.
   optional headline/subcopy "skin" the same way, bringing the actual
   purchase pages inside the agent's presentation authority. Slugs are
   checked for collision across products and sites in both directions.
+
+## Per-product presentation, engineering escalation and acquisition (Phase 11)
+
+- `update_product_presentation`/`revert_product_presentation` give each
+  real product its own headline, description and up to six highlights
+  (`ProductPresentationValidator`/`ProductPresentationRepository`,
+  insert-only versioned), distinct from `update_product_price` and from
+  the Phase 10 page skin (one visual setting shared across every
+  product's purchase page, never product-specific content). No
+  testimonial field exists. `ProductController` renders it on the real
+  purchase page; `AgentReasoningHandler` includes each product's own name
+  and current presentation in context.
+- `report_technical_limitation` writes to a deduplicated
+  `engineering_tickets` queue (`EngineeringTicketRepository`), separate
+  from `note`. `bin/console engineering:tickets`/`engineering:resolve`
+  are the intake/resolution interface; open and resolved tickets also
+  appear on the admin dashboard and back in the agent's own reasoning
+  context — no owner relay required to report or to learn a capability
+  now exists. Resolving a ticket still requires an actual engineering
+  session to read the queue and act; this closes the reporting loop, not
+  unattended resolution.
+- `page_views` (`PageViewRepository`) counts real page views per product
+  or site per day, with no visitor-identifying data at all.
+  `OrderRepository::paidCountsByProduct()` gives the matching conversion
+  numerator. Each product's `views_last_7_days`, `views_all_time`,
+  `paid_orders_all_time` and `conversion_rate` (`null`, not `0`, when
+  there have been no views) are in the agent's own reasoning context and
+  on the admin dashboard, so "no visitors" and "visitors, no sales" are
+  distinguishable conditions, not the same unexplained zero.
 
 ## Shelfpress reconciliation (Phase 5)
 

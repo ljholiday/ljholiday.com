@@ -12,8 +12,10 @@ use LjHoliday\App\Agent\ResearchEvidenceRepository;
 use LjHoliday\App\Agent\ProspectRepository;
 use LjHoliday\App\Business\ActivityLog;
 use LjHoliday\App\Business\AdministrativeExpenseRepository;
+use LjHoliday\App\Business\EngineeringTicketRepository;
 use LjHoliday\App\Business\LedgerRepository;
 use LjHoliday\App\Business\OperationalSettings;
+use LjHoliday\App\Business\PageViewRepository;
 use LjHoliday\App\Business\ProductRepository;
 use LjHoliday\App\Commerce\OrderRepository;
 use LjHoliday\App\Commerce\StripeGateway;
@@ -45,6 +47,8 @@ final class AdminDashboardController
         private readonly MessageRepository $messages,
         private readonly OrderRepository $orders,
         private readonly TaskQueue $tasks,
+        private readonly EngineeringTicketRepository $engineeringTickets,
+        private readonly PageViewRepository $pageViews,
     ) {
     }
 
@@ -120,6 +124,7 @@ final class AdminDashboardController
             'blocked_objectives' => count($this->objectives->all('blocked')),
             'uncertain_proposals' => count($this->proposals->uncertain()),
             'failed_tasks' => count($this->tasks->recentFailed(10)),
+            'open_engineering_tickets' => count($this->engineeringTickets->open()),
         ];
     }
 
@@ -158,6 +163,12 @@ final class AdminDashboardController
                 'stripe' => $this->stripe->checkoutEnabled(),
                 'stripe_reachable' => $stripeBalance !== null && !$stripeBalance['error'],
             ],
+            // Section 8 of the owner's mandate: the business agent's own report_technical_limitation
+            // channel, read here instead of the owner relaying diagnostic text between agents.
+            'engineering_tickets' => [
+                'open' => $this->engineeringTickets->open(),
+                'recently_resolved' => $this->engineeringTickets->recentlyResolved(),
+            ],
         ];
     }
 
@@ -183,8 +194,22 @@ final class AdminDashboardController
 
     private function commerceData(): array
     {
+        $viewTotals = $this->pageViews->totalsForAllSlugs('product');
+        $paidCounts = $this->orders->paidCountsByProduct();
+
         return [
             'products' => $this->products->all(),
+            // Section 13 of the owner's mandate: real acquisition signal per product, not just
+            // revenue -- views with no sales is a different condition from no views at all.
+            'acquisition_by_product' => array_map(
+                static fn (array $p): array => [
+                    'slug' => $p['slug'],
+                    'views_last_7_days' => $viewTotals[$p['slug']]['last_7_days'] ?? 0,
+                    'views_all_time' => $viewTotals[$p['slug']]['all_time'] ?? 0,
+                    'paid_orders_all_time' => $paidCounts[$p['slug']] ?? 0,
+                ],
+                $this->products->all(),
+            ),
             'prospects' => $this->prospects->all(),
             'messages' => $this->messages->recent(15),
             'orders' => $this->orders->recentPaid(15),

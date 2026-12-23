@@ -21,6 +21,18 @@
                 <p><?= htmlspecialchars($subcopy) ?></p>
             <?php endif; ?>
         </section>
+        <?php if ($presentationDescription !== null): ?>
+            <section class="site-section">
+                <p><?= htmlspecialchars($presentationDescription) ?></p>
+                <?php if ($presentationHighlights !== []): ?>
+                    <ul>
+                        <?php foreach ($presentationHighlights as $highlight): ?>
+                            <li><?= htmlspecialchars($highlight) ?></li>
+                        <?php endforeach; ?>
+                    </ul>
+                <?php endif; ?>
+            </section>
+        <?php endif; ?>
         <section class="site-section">
             <p><?= htmlspecialchars(number_format(((int) $amountCents) / 100, 2)) ?> <?= htmlspecialchars((string) $currency) ?></p>
             <form method="post" action="/buy/<?= htmlspecialchars((string) $slug) ?>">

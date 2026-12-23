@@ -22,7 +22,14 @@
             <?php endif; ?>
         </section>
         <section class="site-section">
-            <p><?= htmlspecialchars((string) $description) ?></p>
+            <p><?= htmlspecialchars($presentationDescription ?? (string) $description) ?></p>
+            <?php if ($presentationHighlights !== []): ?>
+                <ul>
+                    <?php foreach ($presentationHighlights as $highlight): ?>
+                        <li><?= htmlspecialchars($highlight) ?></li>
+                    <?php endforeach; ?>
+                </ul>
+            <?php endif; ?>
         </section>
     </main>
 

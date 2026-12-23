@@ -20,6 +20,9 @@
     if ($attention['failed_tasks'] > 0) {
         $attentionItems[] = $attention['failed_tasks'] . ' recent task failure(s)';
     }
+    if ($attention['open_engineering_tickets'] > 0) {
+        $attentionItems[] = $attention['open_engineering_tickets'] . ' open engineering ticket(s)';
+    }
     ?>
     <div class="attention-strip <?= $attentionItems === [] ? 'is-clear' : 'is-attention' ?>">
         <?= $attentionItems === [] ? 'Nothing needs attention.' : implode(' &middot; ', array_map('htmlspecialchars', $attentionItems)) ?>

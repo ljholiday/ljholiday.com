@@ -31,6 +31,25 @@
             </tbody>
         </table>
 
+        <h3>Acquisition</h3>
+        <table>
+            <thead><tr><th>Slug</th><th>Views (7d)</th><th>Views (all time)</th><th>Paid orders</th><th>Conversion</th></tr></thead>
+            <tbody>
+                <?php foreach ($commerce['acquisition_by_product'] as $row): ?>
+                    <tr>
+                        <td><?= htmlspecialchars($row['slug']) ?></td>
+                        <td><?= (int) $row['views_last_7_days'] ?></td>
+                        <td><?= (int) $row['views_all_time'] ?></td>
+                        <td><?= (int) $row['paid_orders_all_time'] ?></td>
+                        <td><?= $row['views_all_time'] > 0 ? number_format($row['paid_orders_all_time'] / $row['views_all_time'] * 100, 1) . '%' : '—' ?></td>
+                    </tr>
+                <?php endforeach; ?>
+                <?php if ($commerce['acquisition_by_product'] === []): ?>
+                    <tr><td colspan="5">No products yet.</td></tr>
+                <?php endif; ?>
+            </tbody>
+        </table>
+
         <h3>Prospects</h3>
         <table>
             <thead><tr><th>#</th><th>Email</th><th>Status</th><th>Channel</th></tr></thead>

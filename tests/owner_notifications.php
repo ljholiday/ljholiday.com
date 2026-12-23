@@ -208,6 +208,10 @@ try {
         $app->container()->get(\LjHoliday\App\Agent\Artifacts\ArtifactGeneratorRegistry::class),
         $app->container()->get(\LjHoliday\App\Business\SiteRepository::class),
         $app->container()->get(\LjHoliday\App\Business\WebsiteInspectionRepository::class),
+        $app->container()->get(\LjHoliday\App\Business\ProductPresentationRepository::class),
+        $app->container()->get(\LjHoliday\App\Business\EngineeringTicketRepository::class),
+        $app->container()->get(\LjHoliday\App\Business\PageViewRepository::class),
+        $app->container()->get(\LjHoliday\App\Commerce\OrderRepository::class),
     );
 
     $originalProviderUnavailableNotified = $settings->get('provider_unavailable_notified');

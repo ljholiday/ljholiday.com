@@ -14,11 +14,15 @@ use LjHoliday\App\Agent\OpportunityRepository;
 use LjHoliday\App\Agent\ResearchEvidenceRepository;
 use LjHoliday\App\Business\ActivityLog;
 use LjHoliday\App\Business\AdministrativeExpenseRepository;
+use LjHoliday\App\Business\EngineeringTicketRepository;
 use LjHoliday\App\Business\LedgerRepository;
 use LjHoliday\App\Business\OperationalSettings;
+use LjHoliday\App\Business\PageViewRepository;
+use LjHoliday\App\Business\ProductPresentationRepository;
 use LjHoliday\App\Business\ProductRepository;
 use LjHoliday\App\Business\SiteRepository;
 use LjHoliday\App\Business\WebsiteInspectionRepository;
+use LjHoliday\App\Commerce\OrderRepository;
 use LjHoliday\App\Tasks\TaskHandler;
 use LjHoliday\App\Tasks\TaskQueue;
 use RuntimeException;
@@ -86,6 +90,10 @@ final class AgentReasoningHandler implements TaskHandler
         private readonly ArtifactGeneratorRegistry $artifactGenerators,
         private readonly SiteRepository $sites,
         private readonly WebsiteInspectionRepository $inspections,
+        private readonly ProductPresentationRepository $productPresentations,
+        private readonly EngineeringTicketRepository $engineeringTickets,
+        private readonly PageViewRepository $pageViews,
+        private readonly OrderRepository $orders,
     ) {
     }
 
@@ -372,19 +380,56 @@ final class AgentReasoningHandler implements TaskHandler
                 $this->opportunities->allForObjective($objectiveId),
             ),
             // Every existing product, not only ones created under this objective: a strategy
-            // decision needs the whole business's state, not a slice of it.
-            'products' => array_map(
-                static fn (array $p): array => [
-                    'slug' => $p['slug'],
-                    'status' => $p['status'],
-                    'product_type' => $p['product_type'],
-                    'amount_cents' => $p['metadata']['amount_cents'] ?? null,
-                    'currency' => $p['metadata']['currency'] ?? null,
-                    'has_deliverable' => isset($p['metadata']['download_path']),
-                    'has_price' => isset($p['metadata']['stripe_price_id']) || $p['product_type'] !== 'digital',
-                ],
-                $this->products->all(),
-            ),
+            // decision needs the whole business's state, not a slice of it. Includes the
+            // product's own name and, when one has ever been written, its current commercial
+            // presentation -- what a real visitor actually reads -- so a reasoning cycle that
+            // never itself created this product can still fully evaluate and revise what it
+            // says, rather than knowing only a slug and a price.
+            'products' => (function () {
+                $paidCounts = $this->orders->paidCountsByProduct();
+                $viewTotals = $this->pageViews->totalsForAllSlugs('product');
+
+                return array_map(
+                    function (array $p) use ($paidCounts, $viewTotals): array {
+                        $presentation = $this->productPresentations->currentVersion((int) $p['id']);
+                        $views = $viewTotals[$p['slug']] ?? ['last_7_days' => 0, 'all_time' => 0];
+                        $paid = $paidCounts[$p['slug']] ?? 0;
+
+                        return [
+                            'slug' => $p['slug'],
+                            'name' => $p['name'],
+                            'status' => $p['status'],
+                            'product_type' => $p['product_type'],
+                            'amount_cents' => $p['metadata']['amount_cents'] ?? null,
+                            'currency' => $p['metadata']['currency'] ?? null,
+                            'has_deliverable' => isset($p['metadata']['download_path']),
+                            'has_price' => isset($p['metadata']['stripe_price_id']) || $p['product_type'] !== 'digital',
+                            // A published product with no presentation set yet shows only its
+                            // name, price and a buy button on its real public page -- never, by
+                            // itself, an adequate commercial presentation.
+                            'presentation' => $presentation !== null ? [
+                                'version' => (int) $presentation['version_number'],
+                                'headline' => $presentation['spec']['headline'],
+                                'description' => $presentation['spec']['description'],
+                                'highlights' => $presentation['spec']['highlights'],
+                            ] : null,
+                            // The real acquisition signal (Section 13): views with zero paid
+                            // orders is a distribution or presentation problem; zero views at
+                            // all is a distribution problem specifically, before presentation
+                            // can even matter. Conversion is null, not 0, when there is no
+                            // traffic to divide by -- a missing rate is not the same as a
+                            // measured zero.
+                            'acquisition' => [
+                                'views_last_7_days' => $views['last_7_days'],
+                                'views_all_time' => $views['all_time'],
+                                'paid_orders_all_time' => $paid,
+                                'conversion_rate' => $views['all_time'] > 0 ? round($paid / $views['all_time'], 4) : null,
+                            ],
+                        ];
+                    },
+                    $this->products->all(),
+                );
+            })(),
             // Research already on file for this objective: what has actually been found
             // about real demand, not what the model might otherwise invent.
             'research_evidence' => array_map(
@@ -449,16 +494,21 @@ final class AgentReasoningHandler implements TaskHandler
             ),
             // Every site the agent has itself created or is managing, including the permanent
             // storefront -- what public presence already exists, before proposing another one.
-            'published_sites' => array_map(
-                static fn (array $s): array => [
-                    'slug' => $s['slug'],
-                    'name' => $s['name'],
-                    'status' => $s['status'],
-                    'theme_key' => $s['theme_key'],
-                    'is_permanent' => (bool) $s['is_permanent'],
-                ],
-                $this->sites->all(),
-            ),
+            'published_sites' => (function () {
+                $viewTotals = $this->pageViews->totalsForAllSlugs('site');
+
+                return array_map(
+                    static fn (array $s): array => [
+                        'slug' => $s['slug'],
+                        'name' => $s['name'],
+                        'status' => $s['status'],
+                        'theme_key' => $s['theme_key'],
+                        'is_permanent' => (bool) $s['is_permanent'],
+                        'acquisition' => $viewTotals[$s['slug']] ?? ['last_7_days' => 0, 'all_time' => 0],
+                    ],
+                    $this->sites->all(),
+                );
+            })(),
             // Structured findings (scores, specific issues) from the agent's own inspect_website
             // calls not yet shown to a reasoning cycle -- a screenshot, when one of these has
             // one, is attached as an actual image below, not just described in text.
@@ -472,6 +522,20 @@ final class AgentReasoningHandler implements TaskHandler
                 ],
                 $unreviewedInspections,
             ),
+            // The engineering side of report_technical_limitation's channel: what is still
+            // unresolved (do not keep reporting the same thing; it is already on file), and
+            // what was recently fixed (a capability may now exist that did not before), so the
+            // owner is never the one relaying either direction between agents.
+            'engineering_tickets' => [
+                'open' => array_map(
+                    static fn (array $t): array => ['id' => (int) $t['id'], 'description' => $t['description']],
+                    $this->engineeringTickets->open(20),
+                ),
+                'recently_resolved' => array_map(
+                    static fn (array $t): array => ['id' => (int) $t['id'], 'description' => $t['description'], 'resolution_summary' => $t['resolution_summary']],
+                    $this->engineeringTickets->recentlyResolved(5),
+                ),
+            ],
         ];
 
         // Marked reviewed now, at the point its content actually enters a reasoning call's
@@ -520,23 +584,49 @@ final class AgentReasoningHandler implements TaskHandler
             . 'inspection scores and issues are in recent_inspections; when one has a '
             . 'screenshot it is attached to this very call as an actual image -- look at it, not '
             . 'just the scores) and on real competitors; never assume that successful execution '
-            . 'constitutes a satisfactory result. Correct a deficiency you can actually fix: '
-            . 'update_site_page changes a page\'s theme, copy or sections (including the '
-            . 'permanent storefront\'s own pages -- "index", "calculator", "product", "buy", '
-            . '"order" -- as a presentation skin over their existing, working logic); '
-            . 'create_site starts a genuinely new public presence under its own directory when '
-            . 'one is warranted, with published_sites showing what already exists. Explicitly '
-            . 'report, via note, any capability preventing a satisfactory result rather than '
-            . 'silently accept an inadequate one. Continuously evaluate your business against '
+            . 'constitutes a satisfactory result. A product whose own presentation in products '
+            . 'is null, or whose headline/description/highlights are generic rather than specific '
+            . 'to what that product actually is and who it actually serves, is not finished work '
+            . 'regardless of whether it technically functions -- a real page showing only a name, '
+            . 'a price and a buy button is never, by itself, an adequate commercial presentation '
+            . 'for any product. Use update_product_presentation to write or revise that specific '
+            . 'product\'s own headline, description and highlights (revert_product_presentation to '
+            . 'restore an earlier version); this is distinct from update_product_price, which '
+            . 'only sets what a customer pays, never what they are told. Correct a deficiency you '
+            . 'can actually fix: update_site_page changes a page\'s theme, copy or sections '
+            . '(including the permanent storefront\'s own pages -- "index", "calculator", '
+            . '"product", "buy", "order" -- as a presentation skin over their existing, working '
+            . 'logic); create_site starts a genuinely new public presence under its own directory '
+            . 'when one is warranted, with published_sites showing what already exists. When '
+            . 'something you need to fix this is a technical limitation rather than a commercial '
+            . 'choice -- a missing field, action or capability, not a decision only you can make '
+            . '-- report it via report_technical_limitation instead of note, so an engineering '
+            . 'process can act on it without the owner relaying it by hand; check '
+            . 'engineering_tickets.open before repeating a report already on file, and '
+            . 'engineering_tickets.recently_resolved for a capability that may now exist. Use note '
+            . 'only for ordinary commentary, never for a capability gap. Continuously evaluate your business against '
             . 'real competitors and customer expectations, using research_market and '
             . 'inspect_website for this when real-world comparison actually matters to the '
             . 'judgment. Exercise independent judgment; your responsibility extends through the '
             . 'actual customer experience and resulting financial performance, not merely to '
-            . 'having taken an action. Use financial_performance to judge whether anything already published is '
-            . 'working, and retire a poorly performing product, adjusting strategy with '
-            . 'set_objective. If the objective is finished or cannot proceed, set_objective '
-            . 'with status completed or blocked. Otherwise record a note explaining what you '
-            . 'are waiting on.';
+            . 'having taken an action. Use financial_performance to judge whether anything already '
+            . 'published is working. Customer acquisition is a permanent responsibility, not a '
+            . 'one-time step: each product\'s acquisition.views_last_7_days, views_all_time, '
+            . 'paid_orders_all_time and conversion_rate (null, not zero, when there have been no '
+            . 'views at all) tell you which real condition you actually face. Zero views on a '
+            . 'published product is a distribution and discoverability problem -- investigate '
+            . 'via create_site/update_site_page (a genuine public presence, useful content, '
+            . 'discoverability) and research_market (where the people who need this actually '
+            . 'are), not via presentation changes a page nobody reaches cannot fix. Views with a '
+            . 'conversion_rate of zero or near it is a presentation, positioning, credibility or '
+            . 'pricing problem -- investigate via update_product_presentation, inspect_website, '
+            . 'and update_product_price, in that order of what you have actual evidence points '
+            . 'to. Do not create another product as a substitute for solving an existing one\'s '
+            . 'acquisition problem; retire a poorly performing product only once you have '
+            . 'actually investigated why it underperformed and recorded what you learned, '
+            . 'adjusting strategy with set_objective. If the objective is finished or cannot '
+            . 'proceed, set_objective with status completed or blocked. Otherwise record a note '
+            . 'explaining what you are waiting on.';
 
         return $this->agent->act('objective.step', $prompt, $context, objectiveId: $objectiveId, images: $images);
     }

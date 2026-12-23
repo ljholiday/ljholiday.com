@@ -839,6 +839,46 @@ $commands = [
 
         return 0;
     },
+
+    // The intake side of the business agent's direct report_technical_limitation channel
+    // (Section 8 of the owner's mandate): an engineering process reads this instead of the
+    // owner copying diagnostic text out of agent activity by hand.
+    'engineering:tickets' => static function () use ($app): int {
+        $tickets = $app->container()->get(\LjHoliday\App\Business\EngineeringTicketRepository::class)->open();
+        if ($tickets === []) {
+            echo "No open engineering tickets.\n";
+
+            return 0;
+        }
+        foreach ($tickets as $ticket) {
+            printf("#%-5d %s  %s\n", $ticket['id'], $ticket['created_at'], $ticket['description']);
+            if (($ticket['evidence'] ?? null) !== null && $ticket['evidence'] !== '') {
+                echo '       evidence: ' . $ticket['evidence'] . "\n";
+            }
+        }
+
+        return 0;
+    },
+
+    'engineering:resolve' => static function (array $args) use ($app): int {
+        [$id, $summary] = $args + [null, null];
+        if ($id === null || $summary === null) {
+            fwrite(STDERR, "Usage: engineering:resolve ID \"RESOLUTION_SUMMARY\"\n");
+
+            return 64;
+        }
+        $repository = $app->container()->get(\LjHoliday\App\Business\EngineeringTicketRepository::class);
+        $ticket = $repository->find((int) $id);
+        if ($ticket === null || $ticket['status'] !== 'open') {
+            fwrite(STDERR, "No open ticket #{$id}.\n");
+
+            return 1;
+        }
+        $repository->resolve((int) $id, $summary);
+        echo "Resolved ticket #{$id}.\n";
+
+        return 0;
+    },
 ];
 
 if (isset($commands[$command])) {
