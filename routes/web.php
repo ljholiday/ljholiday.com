@@ -25,7 +25,12 @@ return static function (Application $app): void {
     $app->router()->get('/admin/login', [AdminAuthController::class, 'showLogin'], 'admin.login');
     $app->router()->post('/admin/login', [AdminAuthController::class, 'login'], 'admin.login.submit');
     $app->router()->post('/admin/logout', [AdminAuthController::class, 'logout'], 'admin.logout');
-    $app->router()->get('/admin', [AdminDashboardController::class, 'index'], 'admin.dashboard');
+    $app->router()->get('/admin', [AdminDashboardController::class, 'financials'], 'admin.dashboard');
+    $app->router()->get('/admin/financials', [AdminDashboardController::class, 'financials'], 'admin.financials');
+    $app->router()->get('/admin/activity', [AdminDashboardController::class, 'activity'], 'admin.activity');
+    $app->router()->get('/admin/commerce', [AdminDashboardController::class, 'commerce'], 'admin.commerce');
+    $app->router()->get('/admin/infrastructure', [AdminDashboardController::class, 'infrastructure'], 'admin.infrastructure');
+    $app->router()->get('/admin/controls', [AdminDashboardController::class, 'controls'], 'admin.controls');
     $app->router()->post('/admin/controls/suspend', [AdminControlsController::class, 'suspend'], 'admin.controls.suspend');
     $app->router()->post('/admin/controls/resume', [AdminControlsController::class, 'resume'], 'admin.controls.resume');
     $app->router()->post('/admin/controls/budget', [AdminControlsController::class, 'setBudget'], 'admin.controls.budget');

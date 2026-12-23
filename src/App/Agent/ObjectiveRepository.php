@@ -87,4 +87,12 @@ final class ObjectiveRepository
 
         return $statement->fetchAll();
     }
+
+    /** The most recent reasoning cycle across every objective, or null if none has ever reasoned yet. */
+    public function lastReasonedAt(): ?string
+    {
+        $lastReasonedAt = $this->db->query('SELECT MAX(last_reasoned_at) FROM objectives')->fetchColumn();
+
+        return $lastReasonedAt === false ? null : $lastReasonedAt;
+    }
 }

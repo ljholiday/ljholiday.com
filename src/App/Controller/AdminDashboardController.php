@@ -48,25 +48,84 @@ final class AdminDashboardController
     ) {
     }
 
-    public function index(Request $request): Response
+    public function financials(Request $request): Response
     {
         $stripeBalance = $this->stripeBalance();
 
-        return Response::html($this->view->render('admin.dashboard', [
-            'title' => 'Admin',
-            'csrfToken' => $this->session->csrfToken(),
-            'financials' => $this->financials($stripeBalance),
-            'activity' => $this->activity(),
-            'commerce' => $this->commerce(),
-            'infrastructure' => $this->infrastructure($stripeBalance),
-            'controls' => $this->controls(),
-        ]));
+        return $this->renderPage('financials', 'Financials', [
+            'financials' => $this->financialsData($stripeBalance),
+            'attention' => $this->attention(),
+        ]);
     }
 
-    private function controls(): array
+    public function activity(Request $request): Response
+    {
+        return $this->renderPage('activity', 'Activity', [
+            'activity' => $this->activityData(),
+        ]);
+    }
+
+    public function commerce(Request $request): Response
+    {
+        return $this->renderPage('commerce', 'Commerce', [
+            'commerce' => $this->commerceData(),
+        ]);
+    }
+
+    public function infrastructure(Request $request): Response
+    {
+        $stripeBalance = $this->stripeBalance();
+
+        return $this->renderPage('infrastructure', 'Infrastructure', [
+            'infrastructure' => $this->infrastructureData($stripeBalance),
+        ]);
+    }
+
+    public function controls(Request $request): Response
+    {
+        return $this->renderPage('controls', 'Controls', [
+            'controls' => $this->controlsData(),
+        ]);
+    }
+
+    /**
+     * Every page shares the same header (operating status, last/next reasoning cycle,
+     * suspend/resume) and tab navigation -- built once here rather than by each action, so they
+     * can never drift out of step with each other across pages.
+     *
+     * @param array<string, mixed> $data
+     */
+    private function renderPage(string $page, string $title, array $data): Response
+    {
+        return Response::html($this->view->render('admin.' . $page, array_merge([
+            'title' => "Admin \u{2014} {$title}",
+            'csrfToken' => $this->session->csrfToken(),
+            'active' => $page,
+            'operating' => !$this->settings->isSuspended(),
+            'lastReasonedAt' => $this->objectives->lastReasonedAt(),
+            'nextReasonedAt' => $this->tasks->nextRunAt('agent.reason'),
+        ], $data)));
+    }
+
+    /**
+     * Whether the first screen's third question -- does anything require my attention -- has a
+     * real yes, from current state only (a blocked objective, a proposal still awaiting
+     * reconciliation, a recently failed task), never from the unbounded, never-cleared
+     * requires_owner_attention log, which would just as readily flag something already resolved
+     * long ago.
+     */
+    private function attention(): array
     {
         return [
-            'suspended' => $this->settings->isSuspended(),
+            'blocked_objectives' => count($this->objectives->all('blocked')),
+            'uncertain_proposals' => count($this->proposals->uncertain()),
+            'failed_tasks' => count($this->tasks->recentFailed(10)),
+        ];
+    }
+
+    private function controlsData(): array
+    {
+        return [
             'ai_daily_budget_cents' => $this->settings->get('ai_daily_budget_cents', '0'),
             'total_operating_capital_cents' => $this->settings->get('total_operating_capital_cents', '0'),
             'objectives' => $this->objectives->all(),
@@ -79,7 +138,7 @@ final class AdminDashboardController
      * never from a fresh live call made just to render this page (the one exception, the Stripe
      * balance, is already made once for Financials and its result reused here, not repeated).
      */
-    private function infrastructure(?array $stripeBalance): array
+    private function infrastructureData(?array $stripeBalance): array
     {
         $memory = $this->systemMemory();
         $disk = ['free_bytes' => disk_free_space(BASE_PATH), 'total_bytes' => disk_total_space(BASE_PATH)];
@@ -122,7 +181,7 @@ final class AdminDashboardController
             : null;
     }
 
-    private function commerce(): array
+    private function commerceData(): array
     {
         return [
             'products' => $this->products->all(),
@@ -133,7 +192,7 @@ final class AdminDashboardController
         ];
     }
 
-    private function activity(): array
+    private function activityData(): array
     {
         return [
             'objectives' => $this->objectives->all(),
@@ -161,7 +220,7 @@ final class AdminDashboardController
      * cast to int) so a fractional cent from either of those two categories is never rounded
      * away before it reaches the template.
      */
-    private function financials(?array $stripeBalance): array
+    private function financialsData(?array $stripeBalance): array
     {
         $dailyBudgetCents = (float) $this->settings->get('ai_daily_budget_cents', '0');
         $totalCapitalCents = (float) $this->settings->get('total_operating_capital_cents', '0');

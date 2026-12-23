@@ -20,6 +20,9 @@ final class AdminControlsController
 {
     private const OBJECTIVE_STATUSES = ['active', 'completed', 'blocked'];
 
+    /** Suspend/resume is reachable from every admin page's header, so it redirects back to whichever one the owner was actually on -- never to an arbitrary address a request could supply. */
+    private const REDIRECTABLE_PAGES = ['/admin', '/admin/financials', '/admin/activity', '/admin/commerce', '/admin/infrastructure', '/admin/controls'];
+
     public function __construct(
         private readonly OperationalSettings $settings,
         private readonly ActivityLog $activityLog,
@@ -32,7 +35,7 @@ final class AdminControlsController
         $this->settings->suspend();
         $this->activityLog->record('system', 'Owner suspended new discretionary activity (admin dashboard).', level: 'warning');
 
-        return Response::redirect('/admin');
+        return $this->redirectBack($request);
     }
 
     public function resume(Request $request): Response
@@ -40,7 +43,14 @@ final class AdminControlsController
         $this->settings->resume();
         $this->activityLog->record('system', 'Owner resumed discretionary activity (admin dashboard).');
 
-        return Response::redirect('/admin');
+        return $this->redirectBack($request);
+    }
+
+    private function redirectBack(Request $request): Response
+    {
+        $target = (string) $request->input('redirect_to', '/admin/controls');
+
+        return Response::redirect(in_array($target, self::REDIRECTABLE_PAGES, true) ? $target : '/admin/controls');
     }
 
     public function setBudget(Request $request): Response
@@ -48,28 +58,28 @@ final class AdminControlsController
         $this->setNonNegativeCents($request, 'ai_daily_budget_cents', 'AI daily budget');
         $this->setNonNegativeCents($request, 'total_operating_capital_cents', 'total operating capital');
 
-        return Response::redirect('/admin');
+        return Response::redirect('/admin/controls');
     }
 
     public function createObjective(Request $request): Response
     {
         $description = trim((string) $request->input('description', ''));
         if ($description === '') {
-            return Response::redirect('/admin');
+            return Response::redirect('/admin/controls');
         }
 
         $priority = (int) $request->input('priority', '0');
         $id = $this->objectives->create($description, $priority);
         $this->activityLog->record('system', "Owner created objective #{$id} (admin dashboard).");
 
-        return Response::redirect('/admin');
+        return Response::redirect('/admin/controls');
     }
 
     public function updateObjective(Request $request, string $id): Response
     {
         $objective = $this->objectives->find((int) $id);
         if ($objective === null) {
-            return Response::redirect('/admin');
+            return Response::redirect('/admin/controls');
         }
 
         $description = trim((string) $request->input('description', $objective['description']));
@@ -77,13 +87,13 @@ final class AdminControlsController
         $priority = (int) $request->input('priority', $objective['priority']);
 
         if ($description === '' || !in_array($status, self::OBJECTIVE_STATUSES, true)) {
-            return Response::redirect('/admin');
+            return Response::redirect('/admin/controls');
         }
 
         $this->objectives->update((int) $id, $description, $status, $priority);
         $this->activityLog->record('system', "Owner updated objective #{$id} (admin dashboard).");
 
-        return Response::redirect('/admin');
+        return Response::redirect('/admin/controls');
     }
 
     /** Silently ignores a blank or non-numeric field rather than erroring -- this is a plain HTML form, not an API with a contract to enforce. */

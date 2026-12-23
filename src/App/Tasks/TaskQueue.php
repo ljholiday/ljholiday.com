@@ -149,6 +149,18 @@ final class TaskQueue
         return $counts;
     }
 
+    /** When this self-perpetuating task type is next due to run, or null if none is pending (it has stalled, or this task type was never seeded). */
+    public function nextRunAt(string $taskType): ?string
+    {
+        $statement = $this->db->prepare(
+            "SELECT run_at FROM tasks WHERE task_type = ? AND status = 'pending' ORDER BY run_at ASC LIMIT 1",
+        );
+        $statement->execute([$taskType]);
+        $runAt = $statement->fetchColumn();
+
+        return $runAt === false ? null : $runAt;
+    }
+
     /** @return list<array<string, mixed>> */
     public function recentFailed(int $limit = 10): array
     {
