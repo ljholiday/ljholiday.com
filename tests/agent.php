@@ -143,6 +143,7 @@ require __DIR__ . '/support.php';
 refuseInProduction($app);
 $pdo = $app->container()->get(PDO::class);
 acquireSharedTestLock($pdo);
+$artifactGenerators = $app->container()->get(\LjHoliday\App\Agent\Artifacts\ArtifactGeneratorRegistry::class);
 
 $failures = [];
 $check = static function (bool $condition, string $message) use (&$failures): void {
@@ -325,7 +326,7 @@ try {
         'api_key' => 'sk-ant-fixture', 'base_url' => "http://127.0.0.1:{$port}",
         'model' => 'claude-test-fixture', 'max_tokens' => 128,
         'input_price_per_million' => 0.0, 'cached_input_price_per_million' => null, 'output_price_per_million' => 20.0,
-    ]);
+    ], $artifactGenerators);
     $failedClosed = false;
     try {
         $unpriced->estimateMaxCostCents('Draft a reply.', []);
@@ -804,7 +805,7 @@ try {
             'cheap' => ['enabled' => false, 'provider' => '', 'name' => '', 'input_price_per_million' => 0.0, 'cached_input_price_per_million' => null, 'output_price_per_million' => 0.0],
             'in_house' => ['enabled' => false, 'provider' => '', 'name' => '', 'input_price_per_million' => 0.0, 'cached_input_price_per_million' => null, 'output_price_per_million' => 0.0],
         ],
-    ]);
+    ], $artifactGenerators);
     $deadProvider = $deadRouter->clientFor(ModelTier::Frontier);
     $uncertainAgent = new AgentService(
         $deadRouter,

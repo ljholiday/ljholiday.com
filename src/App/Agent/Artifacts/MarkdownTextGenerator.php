@@ -43,4 +43,18 @@ final class MarkdownTextGenerator implements ArtifactGeneratorInterface
     {
         return new GeneratedArtifact((string) $spec['content']);
     }
+
+    public function promptInstructions(): string
+    {
+        return sprintf(
+            'spec = {"content": string}. "content" is the deliverable\'s actual text, written '
+            . 'out in full, not a placeholder or an outline -- between %d and %d characters. '
+            . 'Example: {"content": "<the complete %d-%d character deliverable, written in '
+            . 'full>"}.',
+            self::MIN_CHARS,
+            self::MAX_CHARS,
+            self::MIN_CHARS,
+            self::MAX_CHARS,
+        );
+    }
 }

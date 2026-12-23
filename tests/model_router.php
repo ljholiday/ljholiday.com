@@ -20,6 +20,7 @@ use LjHoliday\App\Agent\AgentProposalRepository;
 use LjHoliday\App\Agent\AgentService;
 use LjHoliday\App\Agent\AiProviderException;
 use LjHoliday\App\Agent\AiProviderUncertainException;
+use LjHoliday\App\Agent\Artifacts\ArtifactGeneratorRegistry;
 use LjHoliday\App\Agent\ModelPricing;
 use LjHoliday\App\Agent\ModelRouter;
 use LjHoliday\App\Agent\ModelTier;
@@ -90,6 +91,7 @@ require __DIR__ . '/support.php';
 refuseInProduction($app);
 $pdo = $app->container()->get(PDO::class);
 acquireSharedTestLock($pdo);
+$artifactGenerators = new ArtifactGeneratorRegistry();
 
 $failures = [];
 $check = static function (bool $condition, string $message) use (&$failures): void {
@@ -196,7 +198,7 @@ try {
         'input_price_per_million' => ModelPricing::fromLegacyCentsPer1k(1.5),
         'cached_input_price_per_million' => null,
         'output_price_per_million' => ModelPricing::fromLegacyCentsPer1k(2.5),
-    ]);
+    ], $artifactGenerators);
     $check(
         abs($frontierProvider->estimateMaxCostCents('Take an action.', ['k' => 'v']) - $explicitlyConvertedProvider->estimateMaxCostCents('Take an action.', ['k' => 'v'])) < 0.0001,
         'the legacy-fallback frontier provider prices a call identically to one built with the explicitly converted per-million rate',
@@ -222,7 +224,7 @@ try {
             'cheap' => $tier(false),
             'in_house' => $tier(false),
         ],
-    ]);
+    ], $artifactGenerators);
     $check($frontierOnly->clientFor(ModelTier::Cheap)->name() === 'anthropic', 'a disabled cheap tier falls back to the configured frontier provider');
     $check($frontierOnly->clientFor(ModelTier::InHouse)->name() === 'anthropic', 'a disabled in_house tier falls back to the configured frontier provider');
 
@@ -232,7 +234,7 @@ try {
             'cheap' => $tier(true, 'openai', 'gpt-test-fixture'),
             'in_house' => $tier(true, 'ollama', 'ollama-test-fixture'),
         ],
-    ]);
+    ], $artifactGenerators);
     $check($cheapOpenAi->clientFor(ModelTier::Cheap)->name() === 'openai', 'an enabled, configured cheap tier resolves its own OpenAI provider rather than falling back');
     $check($cheapOpenAi->clientFor(ModelTier::InHouse)->name() === 'ollama', 'an enabled, configured in_house tier resolves its own Ollama provider rather than falling back');
 
@@ -242,7 +244,7 @@ try {
             'cheap' => $tier(true, 'openai', ''), // enabled, but no model name configured
             'in_house' => $tier(false),
         ],
-    ]);
+    ], $artifactGenerators);
     $check($cheapBlankName->clientFor(ModelTier::Cheap)->name() === 'anthropic', 'an enabled tier with no model name configured is treated as unconfigured and falls back to frontier');
 
     $cheapMissingCredential = new ModelRouter([
@@ -256,7 +258,7 @@ try {
             'cheap' => $tier(true, 'openai', 'gpt-test-fixture'),
             'in_house' => $tier(false),
         ],
-    ]);
+    ], $artifactGenerators);
     $check($cheapMissingCredential->clientFor(ModelTier::Cheap)->name() === 'anthropic', 'a configured tier whose provider credential is blank falls back to frontier rather than failing outright');
 
     $nothingConfigured = new ModelRouter([
@@ -270,7 +272,7 @@ try {
             'cheap' => $tier(true, 'openai', 'gpt-test-fixture'), // enabled, but its credential is blank
             'in_house' => $tier(false),
         ],
-    ]);
+    ], $artifactGenerators);
     $check($nothingConfigured->clientFor(ModelTier::Cheap) instanceof UnavailableAiProvider, 'when neither the requested tier nor frontier can resolve, the router fails closed to UnavailableAiProvider');
     $check($nothingConfigured->clientFor(ModelTier::Frontier) instanceof UnavailableAiProvider, 'an unconfigured frontier itself also resolves to UnavailableAiProvider');
 
@@ -287,7 +289,7 @@ try {
         'api_key' => 'sk-ant-fixture', 'base_url' => "http://127.0.0.1:{$anthropicPort}", 'model' => 'claude-test-fixture',
         'max_tokens' => 256,
         'input_price_per_million' => 10.0, 'cached_input_price_per_million' => null, 'output_price_per_million' => 20.0,
-    ]);
+    ], $artifactGenerators);
     $respond($anthropicFixtureDir, [
         'model' => 'claude-test-fixture',
         'content' => [['type' => 'text', 'text' => '{"action_type":"']],
@@ -364,7 +366,7 @@ try {
     $deadOpenAi = new ModelRouter(array_merge($baseRouterConfig, [
         'openai' => ['api_key' => 'sk-openai-fixture', 'base_url' => "http://127.0.0.1:{$deadOpenAiPort}"],
         'tiers' => ['frontier' => $tier(false), 'cheap' => $tier(true, 'openai', 'gpt-test-fixture'), 'in_house' => $tier(false)],
-    ]));
+    ]), $artifactGenerators);
     $openAiUncertain = false;
     try {
         $deadOpenAi->clientFor(ModelTier::Cheap)->propose($taskType, 'x', []);
@@ -377,7 +379,7 @@ try {
         'api_key' => 'sk-openai-fixture', 'base_url' => "http://127.0.0.1:{$openAiPort}", 'model' => 'gpt-test-fixture',
         'max_tokens' => 256, 'timeout_seconds' => 30,
         'input_price_per_million' => 0.0, 'cached_input_price_per_million' => null, 'output_price_per_million' => 20.0,
-    ]);
+    ], $artifactGenerators);
     $openAiFailedClosed = false;
     try {
         $openAiZeroPriced->propose($taskType, 'x', []);

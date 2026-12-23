@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace LjHoliday\App\Agent;
 
+use LjHoliday\App\Agent\Artifacts\ArtifactGeneratorRegistry;
 use RuntimeException;
 
 /**
@@ -28,8 +29,10 @@ final class AnthropicProvider implements AiProvider
     private readonly ModelPricing $pricing;
 
     /** @param array{api_key: string, base_url: string, model: string, max_tokens: int, input_price_per_million: float, cached_input_price_per_million: ?float, output_price_per_million: float} $config */
-    public function __construct(private readonly array $config)
-    {
+    public function __construct(
+        private readonly array $config,
+        private readonly ArtifactGeneratorRegistry $artifactGenerators,
+    ) {
         $this->pricing = new ModelPricing(
             (float) $config['input_price_per_million'],
             $config['cached_input_price_per_million'] !== null ? (float) $config['cached_input_price_per_million'] : null,
@@ -162,7 +165,7 @@ final class AnthropicProvider implements AiProvider
         return json_encode([
             'model' => $this->config['model'],
             'max_tokens' => $this->config['max_tokens'],
-            'system' => ProposalContract::systemPrompt(),
+            'system' => ProposalContract::systemPrompt($this->artifactGenerators),
             'messages' => [[
                 'role' => 'user',
                 'content' => $prompt . "\n\nContext:\n" . json_encode($context, JSON_THROW_ON_ERROR),

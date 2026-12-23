@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace LjHoliday\App\Agent;
 
+use LjHoliday\App\Agent\Artifacts\ArtifactGeneratorRegistry;
+
 /**
  * Resolves an AiProvider for a requested tier, from the 'model' config section. A tier is
  * used only when it is enabled and has a model name configured; otherwise the request falls
@@ -19,8 +21,10 @@ namespace LjHoliday\App\Agent;
 final class ModelRouter
 {
     /** @param array<string, mixed> $config the 'model' config array */
-    public function __construct(private readonly array $config)
-    {
+    public function __construct(
+        private readonly array $config,
+        private readonly ArtifactGeneratorRegistry $artifactGenerators,
+    ) {
     }
 
     public function clientFor(ModelTier $tier): AiProvider
@@ -59,7 +63,7 @@ final class ModelRouter
                 'input_price_per_million' => $inputPrice,
                 'cached_input_price_per_million' => $cachedInputPrice,
                 'output_price_per_million' => $outputPrice,
-            ]),
+            ], $this->artifactGenerators),
             default => null,
         };
     }
@@ -85,7 +89,7 @@ final class ModelRouter
             'input_price_per_million' => $inputPrice,
             'cached_input_price_per_million' => $cachedInputPrice,
             'output_price_per_million' => $outputPrice,
-        ]);
+        ], $this->artifactGenerators);
     }
 
     private function openAiClient(
@@ -111,6 +115,6 @@ final class ModelRouter
             'input_price_per_million' => $inputPrice,
             'cached_input_price_per_million' => $cachedInputPrice,
             'output_price_per_million' => $outputPrice,
-        ]);
+        ], $this->artifactGenerators);
     }
 }

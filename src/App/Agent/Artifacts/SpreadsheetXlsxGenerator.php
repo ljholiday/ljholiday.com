@@ -278,6 +278,30 @@ final class SpreadsheetXlsxGenerator implements ArtifactGeneratorInterface
         $worksheet->setCellValueExplicit($coordinate, $value, DataType::TYPE_STRING);
     }
 
+    public function promptInstructions(): string
+    {
+        return sprintf(
+            'spec = {"sheets": [{"name": string, "columns": [{"header": string, "type": '
+            . '"text"|"number"|"currency"|"percent"}, ...], "rows": [[cell, cell, ...], ...]}, '
+            . '...]}. Up to %d sheets, each up to %d columns and %d rows (%d cells total across '
+            . 'every sheet, header rows included). Each row needs exactly one cell per column, '
+            . 'in column order. A cell is a literal string/number/boolean, or a formula string '
+            . 'starting with "=" using only +, -, *, /, parentheses, a cell reference like B2 or '
+            . 'a range like B2:B3, and these functions: %s -- no other function, and a formula '
+            . 'may only reference a number/currency/percent column, never a text column. '
+            . 'Example, a small priced itemization with a working formula: '
+            . '{"sheets":[{"name":"Example","columns":[{"header":"Item","type":"text"},'
+            . '{"header":"Quantity","type":"number"},{"header":"Unit Price","type":"currency"},'
+            . '{"header":"Total","type":"currency"}],"rows":[["Widget",3,9.99,"=B2*C2"],'
+            . '["Gadget",2,14.50,"=B3*C3"]]}]}.',
+            self::MAX_SHEETS,
+            self::MAX_COLUMNS,
+            self::MAX_ROWS,
+            self::MAX_TOTAL_CELLS,
+            implode(', ', FormulaValidator::ALLOWED_FUNCTIONS),
+        );
+    }
+
     /** @param list<array{name: string, columns: list<array{header: string, type: string}>, rows: list<list<mixed>>}> $sheets */
     private function confirmRoundTrip(string $path, array $sheets): void
     {

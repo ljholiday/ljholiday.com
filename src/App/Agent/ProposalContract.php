@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace LjHoliday\App\Agent;
 
+use LjHoliday\App\Agent\Artifacts\ArtifactGeneratorRegistry;
+
 /**
  * The one proposal shape every provider must produce, and the one system prompt that asks for
  * it -- shared so Anthropic, OpenAI and Ollama transports stay interchangeable: business logic
@@ -11,7 +13,13 @@ namespace LjHoliday\App\Agent;
  */
 final class ProposalContract
 {
-    public static function systemPrompt(): string
+    /**
+     * create_product's digital-product instructions are generated from $registry -- the exact
+     * same list AgentActionExecutor consults to accept or refuse a format -- so this contract
+     * and what actually executes can never drift apart: a format this prompt describes is
+     * always real, and a format create_product actually accepts is always described here.
+     */
+    public static function systemPrompt(ArtifactGeneratorRegistry $registry): string
     {
         return 'You decide one action in response to a business task. Reply with nothing but '
             . 'a single JSON object of the exact shape {"action_type": "...", "action_payload": {...}, '
@@ -45,15 +53,19 @@ final class ProposalContract
             . 'qualify_prospect {"prospect_id": number, "rationale": string}; '
             . 'create_product {"opportunity_id": number, "slug": string, "name": string, '
             . '"product_type": "page"|"redirect"|"digital", "metadata": {...}, '
-            . '"content": string (required for a digital product: the deliverable\'s actual '
-            . 'text, 200-20000 characters -- you are generating the real thing a buyer '
-            . 'receives, not a placeholder)}; '
+            . '"format": string (required for a digital product: exactly one of the registered '
+            . 'artifact formats listed below), "spec": object (required for a digital product: '
+            . 'must match the chosen format\'s own required shape exactly, listed below -- this '
+            . 'is the real deliverable a buyer receives, not a placeholder)}; '
             . 'update_product_price {"slug": string, "amount_cents": number, "currency": string} '
             . '-- for a digital product this also provisions its real Stripe price, in test '
             . 'mode until live provisioning is separately authorized; '
             . 'publish_product {"slug": string} -- refused unless publication is separately '
             . 'enabled; retire_product {"slug": string}. '
-            . 'No other action types exist. No text outside the JSON object.';
+            . 'No other action types exist. No text outside the JSON object.'
+            . "\n\nRegistered artifact formats for create_product's digital products -- a "
+            . 'format not listed here does not exist; create_product refuses any other value:'
+            . "\n" . $registry->promptInstructions();
     }
 
     /**

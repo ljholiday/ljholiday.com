@@ -183,7 +183,7 @@ try {
         'openai' => ['api_key' => '', 'base_url' => 'http://127.0.0.1:1'],
         'ollama' => ['url' => 'http://127.0.0.1:1'],
         'tiers' => ['frontier' => $unconfiguredTierConfig, 'cheap' => $unconfiguredTierConfig, 'in_house' => $unconfiguredTierConfig],
-    ]);
+    ], $app->container()->get(\LjHoliday\App\Agent\Artifacts\ArtifactGeneratorRegistry::class));
     $brokenAgentService = new \LjHoliday\App\Agent\AgentService(
         $brokenRouter,
         $proposals,

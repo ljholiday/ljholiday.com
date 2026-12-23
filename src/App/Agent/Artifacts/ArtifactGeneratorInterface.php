@@ -32,4 +32,13 @@ interface ArtifactGeneratorInterface
      * @throws DomainException if the real output cannot be confirmed to match the spec
      */
     public function generate(array $spec): GeneratedArtifact;
+
+    /**
+     * Model-facing instructions for this exact format: the required shape of 'spec', its
+     * supported features and real constraints, and one concrete, valid example spec. Built
+     * from this same class's own real limits and grammar -- never duplicated by hand in a
+     * prompt elsewhere -- so what the reasoning contract tells the model and what
+     * validateSpec()/generate() actually enforce can never drift apart.
+     */
+    public function promptInstructions(): string;
 }

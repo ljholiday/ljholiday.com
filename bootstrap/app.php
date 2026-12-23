@@ -106,7 +106,7 @@ $app->container()->bind(IngestMailHandler::class, static function (Container $c)
     );
 });
 
-$app->container()->singleton(ModelRouter::class, new ModelRouter($config['model']));
+$app->container()->singleton(ModelRouter::class, new ModelRouter($config['model'], new ArtifactGeneratorRegistry()));
 $app->container()->singleton(SearchProvider::class, new BraveSearchProvider($config['research']));
 $app->container()->bind(AgentActionExecutor::class, static function (Container $c) use ($config): AgentActionExecutor {
     return new AgentActionExecutor(

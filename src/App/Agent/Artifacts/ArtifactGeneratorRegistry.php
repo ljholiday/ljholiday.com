@@ -77,4 +77,17 @@ final class ArtifactGeneratorRegistry
     {
         return array_values($this->specs);
     }
+
+    /**
+     * The create_product section of the reasoning contract, generated from this exact list --
+     * never a second, hand-written copy of it. Adding, changing or removing a registered format
+     * changes this text and nothing else needs to be kept in step with it by hand.
+     */
+    public function promptInstructions(): string
+    {
+        return implode("\n", array_map(
+            static fn (ArtifactGeneratorSpec $spec): string => "- {$spec->key}: {$spec->generator->promptInstructions()}",
+            $this->all(),
+        ));
+    }
 }
