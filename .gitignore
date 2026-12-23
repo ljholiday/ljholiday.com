@@ -1,4 +1,6 @@
 /.env
+/.env.bak-*
+/backups/
 /.phpunit.cache/
 /storage/logs/*.log
 !/storage/logs/.gitkeep
