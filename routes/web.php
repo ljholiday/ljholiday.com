@@ -9,6 +9,8 @@ use LjHoliday\App\Controller\CheckoutController;
 use LjHoliday\App\Controller\HomeController;
 use LjHoliday\App\Controller\OrderController;
 use LjHoliday\App\Controller\ProductController;
+use LjHoliday\App\Controller\PublicSlugController;
+use LjHoliday\App\Controller\SiteController;
 use LjHoliday\App\Controller\StripeWebhookController;
 use LjHoliday\App\Controller\WebsiteController;
 use LjHoliday\Framework\Application;
@@ -42,6 +44,13 @@ return static function (Application $app): void {
     $app->router()->get('/website', [WebsiteController::class, 'index'], 'website.index');
     $app->router()->get('/website/calculator', [WebsiteController::class, 'calculator'], 'website.calculator');
 
-    // Catch-all: must stay last so it never shadows a more specific route above.
-    $app->router()->get('/{slug}', [ProductController::class, 'show'], 'product.show');
+    // An agent-created site's own sub-page. Two segments, so this never shadows the
+    // single-segment catch-all below, and -- being registered after every more specific
+    // two-segment route above (e.g. /website/calculator, /orders/{accessKey}) -- never shadows
+    // any of those either; it only ever matches a path none of them already claimed.
+    $app->router()->get('/{site}/{page}', [SiteController::class, 'showPage'], 'sites.page');
+
+    // Catch-all: must stay last so it never shadows a more specific route above. Tries a
+    // published product first, then an agent-created site's own index page.
+    $app->router()->get('/{slug}', [PublicSlugController::class, 'show'], 'product.show');
 };

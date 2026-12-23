@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace LjHoliday\App\Controller;
 
 use LjHoliday\App\Agent\Artifacts\ArtifactGeneratorRegistry;
+use LjHoliday\App\Agent\PresentationSkinLookup;
 use LjHoliday\App\Business\ProductRepository;
 use LjHoliday\App\Commerce\FulfillmentService;
 use LjHoliday\App\Commerce\OrderRepository;
@@ -23,6 +24,7 @@ final class OrderController
         private readonly FulfillmentService $fulfillment,
         private readonly View $view,
         private readonly ArtifactGeneratorRegistry $artifactGenerators,
+        private readonly PresentationSkinLookup $skins,
     ) {
     }
 
@@ -47,12 +49,16 @@ final class OrderController
 
         $product = $this->products->findById((int) $order['product_id']);
         $status = $order['reversal_reason'] !== null ? $order['reversal_reason'] : ($order['paid_at'] !== null ? 'paid' : 'pending');
+        $skin = $this->skins->forWebsitePage('order');
 
         return Response::html($this->view->render('order', [
             'title' => 'Your order',
             'productName' => $product['name'] ?? 'Unknown product',
             'status' => $status,
             'accessKey' => $accessKey,
+            'themeKey' => $skin['theme_key'] ?? 'minimal',
+            'headline' => $skin['headline'] ?? null,
+            'subcopy' => $skin['subcopy'] ?? null,
         ]));
     }
 

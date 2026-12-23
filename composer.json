@@ -33,6 +33,7 @@
         "test:stripe-verify": "php tests/stripe_verify.php",
         "test:artifact-generation": "php tests/artifact_generation.php",
         "test:reasoning-architecture": "php tests/reasoning_architecture.php",
+        "test:site-presentation": "php tests/site_presentation.php",
         "test:e2e": "php tests/e2e.php"
     },
     "config": {

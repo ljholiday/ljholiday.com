@@ -6,8 +6,9 @@
     <title><?= htmlspecialchars((string) $title) ?></title>
     <meta name="description" content="A free calculator that projects your business's cash balance month by month, accounting for how long customers actually take to pay.">
     <link rel="stylesheet" href="/assets/website.css">
+    <link rel="stylesheet" href="/assets/themes.css">
 </head>
-<body class="website">
+<body class="website theme-<?= htmlspecialchars((string) $themeKey) ?>">
     <header class="site-header">
         <div class="site-header-inner">
             <a class="site-brand" href="/website">LJHoliday</a>

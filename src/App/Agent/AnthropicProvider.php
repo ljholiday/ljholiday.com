@@ -28,7 +28,7 @@ final class AnthropicProvider implements AiProvider
 
     private readonly ModelPricing $pricing;
 
-    /** @param array{api_key: string, base_url: string, model: string, max_tokens: int, input_price_per_million: float, cached_input_price_per_million: ?float, output_price_per_million: float} $config */
+    /** @param array{api_key: string, base_url: string, model: string, max_tokens: int, input_price_per_million: float, cached_input_price_per_million: ?float, output_price_per_million: float, image_tokens_per_image?: int} $config */
     public function __construct(
         private readonly array $config,
         private readonly ArtifactGeneratorRegistry $artifactGenerators,
@@ -54,24 +54,25 @@ final class AnthropicProvider implements AiProvider
      * The output side is a true hard cap, not an estimate: Anthropic will never return more
      * completion tokens than max_tokens. Worst case assumes nothing is served from cache.
      */
-    public function estimateMaxCostCents(string $prompt, array $context): float
+    public function estimateMaxCostCents(string $prompt, array $context, array $images = []): float
     {
         $this->pricing->assertValid('Anthropic');
 
-        $estimatedInputTokens = (int) ceil(strlen($this->requestBody($prompt, $context)) / self::CHARS_PER_TOKEN_ESTIMATE);
+        $estimatedInputTokens = (int) ceil(strlen($this->requestBody($prompt, $context, [])) / self::CHARS_PER_TOKEN_ESTIMATE)
+            + count($images) * (int) ($this->config['image_tokens_per_image'] ?? 1500);
         $maxOutputTokens = (int) $this->config['max_tokens'];
 
         return $this->pricing->costCents($estimatedInputTokens, 0, $maxOutputTokens);
     }
 
-    public function propose(string $taskType, string $prompt, array $context): array
+    public function propose(string $taskType, string $prompt, array $context, array $images = []): array
     {
         if ($this->config['api_key'] === '') {
             throw new RuntimeException('Anthropic is not configured: set ANTHROPIC_API_KEY.');
         }
         $this->pricing->assertValid('Anthropic');
 
-        $body = $this->requestBody($prompt, $context);
+        $body = $this->requestBody($prompt, $context, $images);
 
         $curl = curl_init(rtrim($this->config['base_url'], '/') . '/v1/messages');
         curl_setopt_array($curl, [
@@ -156,20 +157,45 @@ final class AnthropicProvider implements AiProvider
     /**
      * The exact request body propose() sends, built here once so estimateMaxCostCents() can
      * measure the real thing rather than approximate its shape with a separate guessed
-     * overhead constant.
+     * overhead constant. $images present switches the user message's content from a plain
+     * string to the Messages API's content-blocks array shape (one text block plus one base64
+     * image block per image) -- the plain-string shape is kept whenever there are none, exactly
+     * reproducing every call this provider made before image support existed.
      *
      * @param array<string, mixed> $context
+     * @param list<string> $images data: URIs, e.g. "data:image/jpeg;base64,...."
      */
-    private function requestBody(string $prompt, array $context): string
+    private function requestBody(string $prompt, array $context, array $images): string
     {
+        $text = $prompt . "\n\nContext:\n" . json_encode($context, JSON_THROW_ON_ERROR);
+        $userContent = $images === []
+            ? $text
+            : [
+                ['type' => 'text', 'text' => $text],
+                ...array_map(fn (string $image): array => $this->imageBlock($image), $images),
+            ];
+
         return json_encode([
             'model' => $this->config['model'],
             'max_tokens' => $this->config['max_tokens'],
             'system' => ProposalContract::systemPrompt($this->artifactGenerators),
             'messages' => [[
                 'role' => 'user',
-                'content' => $prompt . "\n\nContext:\n" . json_encode($context, JSON_THROW_ON_ERROR),
+                'content' => $userContent,
             ]],
         ], JSON_THROW_ON_ERROR);
+    }
+
+    /** Parses a "data:<media_type>;base64,<data>" URI into Anthropic's base64 image content block shape. */
+    private function imageBlock(string $dataUri): array
+    {
+        if (!preg_match('#^data:([^;]+);base64,(.+)$#s', $dataUri, $matches)) {
+            throw new RuntimeException('Image must be a base64 data: URI.');
+        }
+
+        return [
+            'type' => 'image',
+            'source' => ['type' => 'base64', 'media_type' => $matches[1], 'data' => $matches[2]],
+        ];
     }
 }

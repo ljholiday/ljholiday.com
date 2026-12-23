@@ -20,7 +20,7 @@ final class OllamaProvider implements AiProvider
 
     private readonly ModelPricing $pricing;
 
-    /** @param array{base_url: string, model: string, max_tokens: int, timeout_seconds: int, input_price_per_million: float, cached_input_price_per_million: ?float, output_price_per_million: float} $config */
+    /** @param array{base_url: string, model: string, max_tokens: int, timeout_seconds: int, input_price_per_million: float, cached_input_price_per_million: ?float, output_price_per_million: float, image_tokens_per_image?: int} $config */
     public function __construct(
         private readonly array $config,
         private readonly ArtifactGeneratorRegistry $artifactGenerators,
@@ -37,24 +37,25 @@ final class OllamaProvider implements AiProvider
         return 'ollama';
     }
 
-    public function estimateMaxCostCents(string $prompt, array $context): float
+    public function estimateMaxCostCents(string $prompt, array $context, array $images = []): float
     {
         $this->pricing->assertValid('Ollama');
 
-        $estimatedInputTokens = (int) ceil(strlen($this->requestBody($prompt, $context)) / self::CHARS_PER_TOKEN_ESTIMATE);
+        $estimatedInputTokens = (int) ceil(strlen($this->requestBody($prompt, $context, [])) / self::CHARS_PER_TOKEN_ESTIMATE)
+            + count($images) * (int) ($this->config['image_tokens_per_image'] ?? 1500);
         $maxOutputTokens = (int) $this->config['max_tokens'];
 
         return $this->pricing->costCents($estimatedInputTokens, 0, $maxOutputTokens);
     }
 
-    public function propose(string $taskType, string $prompt, array $context): array
+    public function propose(string $taskType, string $prompt, array $context, array $images = []): array
     {
         if (trim($this->config['base_url']) === '') {
             throw new RuntimeException('Ollama is not configured: set OLLAMA_URL.');
         }
         $this->pricing->assertValid('Ollama');
 
-        $body = $this->requestBody($prompt, $context);
+        $body = $this->requestBody($prompt, $context, $images);
 
         $curl = curl_init(rtrim($this->config['base_url'], '/') . '/api/chat');
         curl_setopt_array($curl, [
@@ -123,15 +124,31 @@ final class OllamaProvider implements AiProvider
         ];
     }
 
-    /** @param array<string, mixed> $context */
-    private function requestBody(string $prompt, array $context): string
+    /**
+     * Ollama's chat API takes an image as a plain base64 string (no "data:...;base64," prefix)
+     * in the message's own "images" field, not as a content block -- the one shape among the
+     * three providers that differs structurally rather than just in field names.
+     *
+     * @param array<string, mixed> $context
+     * @param list<string> $images data: URIs, e.g. "data:image/jpeg;base64,...."
+     */
+    private function requestBody(string $prompt, array $context, array $images): string
     {
+        $userMessage = ['role' => 'user', 'content' => $prompt . "\n\nContext:\n" . json_encode($context, JSON_THROW_ON_ERROR)];
+        if ($images !== []) {
+            $userMessage['images'] = array_map(static function (string $image): string {
+                $comma = strpos($image, ',');
+
+                return $comma === false ? $image : substr($image, $comma + 1);
+            }, $images);
+        }
+
         return json_encode([
             'model' => $this->config['model'],
             'stream' => false,
             'messages' => [
                 ['role' => 'system', 'content' => ProposalContract::systemPrompt($this->artifactGenerators)],
-                ['role' => 'user', 'content' => $prompt . "\n\nContext:\n" . json_encode($context, JSON_THROW_ON_ERROR)],
+                $userMessage,
             ],
             'options' => ['num_predict' => $this->config['max_tokens']],
         ], JSON_THROW_ON_ERROR);

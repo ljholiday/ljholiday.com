@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace LjHoliday\App\Controller;
 
+use LjHoliday\App\Agent\PresentationSkinLookup;
 use LjHoliday\App\Business\ProductRepository;
 use LjHoliday\Framework\Http\Request;
 use LjHoliday\Framework\Http\Response;
@@ -14,6 +15,7 @@ final class WebsiteController
 {
     public function __construct(
         private readonly ProductRepository $products,
+        private readonly PresentationSkinLookup $skins,
         private readonly View $view,
     ) {
     }
@@ -24,17 +26,24 @@ final class WebsiteController
             $this->products->all('published'),
             static fn (array $product): bool => $product['product_type'] === 'digital',
         ));
+        $skin = $this->skins->forWebsitePage('index');
 
         return Response::html($this->view->render('website/index', [
             'title' => 'LJHoliday',
             'digitalProducts' => $digitalProducts,
+            'themeKey' => $skin['theme_key'] ?? 'minimal',
+            'headline' => $skin['headline'] ?? null,
+            'subcopy' => $skin['subcopy'] ?? null,
         ]));
     }
 
     public function calculator(Request $request): Response
     {
+        $skin = $this->skins->forWebsitePage('calculator');
+
         return Response::html($this->view->render('website/calculator', [
             'title' => 'Cash-Flow Forecast Calculator — LJHoliday',
+            'themeKey' => $skin['theme_key'] ?? 'minimal',
         ]));
     }
 }

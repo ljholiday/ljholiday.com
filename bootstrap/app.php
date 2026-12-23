@@ -19,12 +19,18 @@ use LjHoliday\App\Agent\OpportunityRepository;
 use LjHoliday\App\Agent\PageContentFetcher;
 use LjHoliday\App\Agent\ResearchEvidenceRepository;
 use LjHoliday\App\Agent\SearchProvider;
+use LjHoliday\App\Agent\SitePresentationValidator;
+use LjHoliday\App\Agent\WebsiteInspectionService;
+use LjHoliday\App\Agent\WebsiteInspector;
 use LjHoliday\App\Business\ActivityLog;
 use LjHoliday\App\Business\AdministrativeExpenseRepository;
 use LjHoliday\App\Business\LedgerRepository;
 use LjHoliday\App\Business\OperationalSettings;
 use LjHoliday\App\Business\OwnerNotificationService;
 use LjHoliday\App\Business\ProductRepository;
+use LjHoliday\App\Business\SitePageRepository;
+use LjHoliday\App\Business\SiteRepository;
+use LjHoliday\App\Business\WebsiteInspectionRepository;
 use LjHoliday\App\Commerce\CheckoutService;
 use LjHoliday\App\Commerce\OrderRepository;
 use LjHoliday\App\Commerce\ShelfpressReconciliationService;
@@ -122,6 +128,10 @@ $app->container()->bind(AgentActionExecutor::class, static function (Container $
         $c->get(OperationalSettings::class),
         $config['paths']['storage'] . '/products',
         $c->get(ArtifactGeneratorRegistry::class),
+        $c->get(WebsiteInspectionService::class),
+        $c->get(SiteRepository::class),
+        $c->get(SitePageRepository::class),
+        $c->get(SitePresentationValidator::class),
     );
 });
 $app->container()->bind(AgentService::class, static function (Container $c): AgentService {
@@ -143,6 +153,23 @@ $app->container()->bind(StripeProductService::class, static function (Container 
 });
 $app->container()->bind(PageContentFetcher::class, static function () use ($config): PageContentFetcher {
     return new PageContentFetcher($config['research']['allow_private_hosts']);
+});
+$app->container()->bind(WebsiteInspector::class, static function () use ($config): WebsiteInspector {
+    return new WebsiteInspector([
+        'api_key' => $config['research']['pagespeed_api_key'],
+        'api_base' => $config['research']['pagespeed_api_base'],
+    ]);
+});
+$app->container()->bind(WebsiteInspectionService::class, static function (Container $c) use ($config): WebsiteInspectionService {
+    return new WebsiteInspectionService(
+        $c->get(WebsiteInspector::class),
+        $c->get(WebsiteInspectionRepository::class),
+        $c->get(AgentProposalRepository::class),
+        $c->get(OperationalSettings::class),
+        $c->get(LedgerRepository::class),
+        $c->get(AdministrativeExpenseRepository::class),
+        $config['research']['website_inspection_cost_cents_per_call'],
+    );
 });
 $app->container()->bind(CommercialResearchService::class, static function (Container $c) use ($config): CommercialResearchService {
     return new CommercialResearchService(
@@ -178,6 +205,8 @@ $app->container()->bind(AgentReasoningHandler::class, static function (Container
         $c->get(OperationalSettings::class),
         $c->get(AdministrativeExpenseRepository::class),
         $c->get(ArtifactGeneratorRegistry::class),
+        $c->get(SiteRepository::class),
+        $c->get(WebsiteInspectionRepository::class),
     );
 });
 

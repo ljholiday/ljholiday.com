@@ -160,9 +160,10 @@ commercial contact" below).
   `create_product` (only from an approved opportunity; a `digital`
   product's `content` is the real deliverable text the model generates,
   written to `storage/products/{slug}.txt`, not a path it supplies),
-  `update_product_price`, `publish_product`, `retire_product`. Anything
-  else, or a payload that fails validation, is recorded `rejected`, never
-  run.
+  `update_product_price`, `publish_product`, `retire_product`,
+  `inspect_website`, `create_site`, `update_site_page`, `publish_site`,
+  `retire_site`, `revert_site_page` (Phase 10, below). Anything else, or a
+  payload that fails validation, is recorded `rejected`, never run.
 - Reasoning runs on one of three independently configurable tiers —
   `frontier`, `cheap`, `in_house` (`ModelTier`/`ModelRouter`, architectural
   reference: mind.elonn.com's own tier design, no runtime dependency on
@@ -405,6 +406,29 @@ interests, no publication quotas that reward noise.
   listening/commercial research (the next two recommended phases), and
   any persistent record of communities, people, or which public
   contributions actually attracted a visitor or a customer.
+- `inspect_website` calls Google's free PageSpeed Insights (Lighthouse)
+  API for structured scores/issues and a real rendered screenshot (its
+  own `final-screenshot` audit — no separate screenshot provider was
+  needed), reserved/settled on the same proposal ledger and gated by
+  `research_enabled`. `AgentReasoningHandler` attaches a pending
+  inspection's screenshot as an image to the next reasoning call.
+- `AiProvider::propose()`/`estimateMaxCostCents()` take an `$images`
+  parameter, implemented for OpenAI, Anthropic and Ollama in each
+  provider's own shape, sharing the exact same budget reservation as text
+  — no separate pool for visual reasoning.
+- `create_site`, `update_site_page`, `publish_site`, `retire_site` and
+  `revert_site_page` let the agent build independent sites under their
+  own directory from a closed, validated section grammar
+  (`SitePresentationSchema`/`SitePresentationValidator`), rendered to
+  escaped HTML by `SitePresentationRenderer` — the agent never writes
+  raw HTML/CSS/JS, and there is no testimonial section type at all. Five
+  closed theme presets (`public/assets/themes.css`); every page write is
+  a new, insert-only version, so rollback is just another version, never
+  a deletion. The permanent storefront site's pages (`index`,
+  `calculator`, `product`, `buy`, `order`) take a narrower theme +
+  optional headline/subcopy "skin" the same way, bringing the actual
+  purchase pages inside the agent's presentation authority. Slugs are
+  checked for collision across products and sites in both directions.
 
 ## Shelfpress reconciliation (Phase 5)
 

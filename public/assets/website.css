@@ -15,6 +15,16 @@
     --accent: #1f6f54;
     --accent-text: #ffffff;
     --max-width: 42rem;
+    /* Overridden per theme in themes.css; every heading already reads this variable, so a
+       theme class is the only thing that needs to change for a genuinely different look. */
+    --heading-font: inherit;
+}
+
+.site-hero h1,
+.site-section h2,
+.resource-card h3,
+.product-card h3 {
+    font-family: var(--heading-font);
 }
 
 * {

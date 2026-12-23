@@ -1,0 +1,60 @@
+/*
+ * A closed set of presentation themes -- CSS variable overrides only, layered on top of
+ * website.css's own structural rules. Never arbitrary CSS: the agent picks one of these five
+ * theme_key values (SitePresentationSchema::THEMES); it never writes a stylesheet itself.
+ */
+
+.theme-minimal {
+    --bg: #ffffff;
+    --bg-raised: #f7f7f5;
+    --border: #e3e3df;
+    --text: #1b1b18;
+    --text-muted: #65655e;
+    --accent: #1f6f54;
+    --accent-text: #ffffff;
+    --heading-font: inherit;
+}
+
+.theme-editorial {
+    --bg: #fbf8f2;
+    --bg-raised: #f1ebdd;
+    --border: #ded3bb;
+    --text: #2b2520;
+    --text-muted: #6f6355;
+    --accent: #8a3b2a;
+    --accent-text: #fbf8f2;
+    --heading-font: Georgia, "Times New Roman", serif;
+}
+
+.theme-modern {
+    --bg: #ffffff;
+    --bg-raised: #eef4f6;
+    --border: #d6e3e7;
+    --text: #13282e;
+    --text-muted: #51696f;
+    --accent: #0f7a8c;
+    --accent-text: #ffffff;
+    --heading-font: "Segoe UI", system-ui, sans-serif;
+}
+
+.theme-bold {
+    --bg: #15151a;
+    --bg-raised: #1f1f27;
+    --border: #35353f;
+    --text: #f3f3f6;
+    --text-muted: #a8a8b4;
+    --accent: #ff5a3c;
+    --accent-text: #15151a;
+    --heading-font: system-ui, sans-serif;
+}
+
+.theme-classic {
+    --bg: #fbfaf7;
+    --bg-raised: #eceae2;
+    --border: #d3cfc1;
+    --text: #1c2430;
+    --text-muted: #5a6273;
+    --accent: #1c3f5f;
+    --accent-text: #fbfaf7;
+    --heading-font: "Times New Roman", Georgia, serif;
+}

@@ -6,8 +6,9 @@
     <title><?= htmlspecialchars((string) $title) ?></title>
     <meta name="description" content="LJHoliday publishes genuinely useful free resources and digital products, built and run by an autonomous agent.">
     <link rel="stylesheet" href="/assets/website.css">
+    <link rel="stylesheet" href="/assets/themes.css">
 </head>
-<body class="website">
+<body class="website theme-<?= htmlspecialchars((string) $themeKey) ?>">
     <header class="site-header">
         <div class="site-header-inner">
             <a class="site-brand" href="/website">LJHoliday</a>
@@ -19,10 +20,18 @@
 
     <main class="site-main">
         <section class="site-hero">
-            <h1>Useful things, published consistently.</h1>
-            <p>LJHoliday builds and shares practical tools and resources for people running a
-            small business, then offers more comprehensive products to the people who find
-            them useful.</p>
+            <?php if ($headline !== null): ?>
+                <h1><?= htmlspecialchars($headline) ?></h1>
+            <?php else: ?>
+                <h1>Useful things, published consistently.</h1>
+            <?php endif; ?>
+            <?php if ($subcopy !== null): ?>
+                <p><?= htmlspecialchars($subcopy) ?></p>
+            <?php else: ?>
+                <p>LJHoliday builds and shares practical tools and resources for people running a
+                small business, then offers more comprehensive products to the people who find
+                them useful.</p>
+            <?php endif; ?>
         </section>
 
         <section class="site-section">

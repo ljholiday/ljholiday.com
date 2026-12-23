@@ -19,12 +19,12 @@ final class UnavailableAiProvider implements AiProvider
         return 'unavailable';
     }
 
-    public function estimateMaxCostCents(string $prompt, array $context): float
+    public function estimateMaxCostCents(string $prompt, array $context, array $images = []): float
     {
         throw new RuntimeException('No reasoning provider is configured for this tier.');
     }
 
-    public function propose(string $taskType, string $prompt, array $context): array
+    public function propose(string $taskType, string $prompt, array $context, array $images = []): array
     {
         throw new RuntimeException('No reasoning provider is configured for this tier.');
     }

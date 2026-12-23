@@ -17,6 +17,8 @@ use LjHoliday\App\Business\AdministrativeExpenseRepository;
 use LjHoliday\App\Business\LedgerRepository;
 use LjHoliday\App\Business\OperationalSettings;
 use LjHoliday\App\Business\ProductRepository;
+use LjHoliday\App\Business\SiteRepository;
+use LjHoliday\App\Business\WebsiteInspectionRepository;
 use LjHoliday\App\Tasks\TaskHandler;
 use LjHoliday\App\Tasks\TaskQueue;
 use RuntimeException;
@@ -49,6 +51,9 @@ final class AgentReasoningHandler implements TaskHandler
      */
     private const MAX_CONSECUTIVE_REASONING_FAILURES = 3;
 
+    /** Most recent unreviewed inspection screenshots attached to one reasoning call, bounding image-token cost regardless of how many are waiting. */
+    private const MAX_IMAGES_PER_CALL = 1;
+
     /**
      * The id of the owner_notification.immediate task the most recent handle() call actually
      * enqueued for each condition, or null if that call did not enqueue one (nothing due,
@@ -79,6 +84,8 @@ final class AgentReasoningHandler implements TaskHandler
         private readonly OperationalSettings $settings,
         private readonly AdministrativeExpenseRepository $administrativeExpenses,
         private readonly ArtifactGeneratorRegistry $artifactGenerators,
+        private readonly SiteRepository $sites,
+        private readonly WebsiteInspectionRepository $inspections,
     ) {
     }
 
@@ -345,6 +352,7 @@ final class AgentReasoningHandler implements TaskHandler
     private function reasonAbout(array $objective): array
     {
         $objectiveId = (int) $objective['id'];
+        $unreviewedInspections = $this->inspections->recentUnreviewed(self::MAX_IMAGES_PER_CALL);
 
         $context = [
             'objective' => [
@@ -439,7 +447,43 @@ final class AgentReasoningHandler implements TaskHandler
                 ],
                 $this->artifactGenerators->all(),
             ),
+            // Every site the agent has itself created or is managing, including the permanent
+            // storefront -- what public presence already exists, before proposing another one.
+            'published_sites' => array_map(
+                static fn (array $s): array => [
+                    'slug' => $s['slug'],
+                    'name' => $s['name'],
+                    'status' => $s['status'],
+                    'theme_key' => $s['theme_key'],
+                    'is_permanent' => (bool) $s['is_permanent'],
+                ],
+                $this->sites->all(),
+            ),
+            // Structured findings (scores, specific issues) from the agent's own inspect_website
+            // calls not yet shown to a reasoning cycle -- a screenshot, when one of these has
+            // one, is attached as an actual image below, not just described in text.
+            'recent_inspections' => array_map(
+                static fn (array $i): array => [
+                    'url' => $i['url'],
+                    'target' => $i['target'],
+                    'scores' => $i['scores'],
+                    'issues' => $i['issues'],
+                    'has_screenshot' => $i['screenshot_data_uri'] !== null,
+                ],
+                $unreviewedInspections,
+            ),
         ];
+
+        // Marked reviewed now, at the point its content actually enters a reasoning call's
+        // context -- never shown a second time, so the same screenshot's image-token cost is
+        // never paid twice regardless of how this call's own outcome settles.
+        $images = [];
+        foreach ($unreviewedInspections as $inspection) {
+            $this->inspections->markReviewed((int) $inspection['id']);
+            if ($inspection['screenshot_data_uri'] !== null) {
+                $images[] = $inspection['screenshot_data_uri'];
+            }
+        }
 
         $prompt = 'Take the single next bounded action that advances this business objective, '
             . 'using the full context given -- every existing product and its pricing, research '
@@ -472,20 +516,28 @@ final class AgentReasoningHandler implements TaskHandler
             . 'research_market is for understanding real demand, never for identifying people or '
             . 'businesses to contact. Take full responsibility for the quality and commercial '
             . 'effectiveness of everything you publish. Inspect your public-facing work as a '
-            . 'prospective customer would. Never assume that successful execution constitutes a '
-            . 'satisfactory result. Identify deficiencies, correct them using available '
-            . 'capabilities, and explicitly report any capability preventing satisfactory '
-            . 'execution -- a note is the right action type for that. Continuously evaluate your '
-            . 'business against real competitors and customer expectations, using research_market '
-            . 'for this when real-world comparison actually matters to the judgment. Exercise '
-            . 'independent judgment; your responsibility extends through the actual customer '
-            . 'experience and resulting financial performance, not merely to having taken an '
-            . 'action. Use financial_performance to judge whether anything already published is '
+            . 'prospective customer would, using inspect_website on your own pages (recent '
+            . 'inspection scores and issues are in recent_inspections; when one has a '
+            . 'screenshot it is attached to this very call as an actual image -- look at it, not '
+            . 'just the scores) and on real competitors; never assume that successful execution '
+            . 'constitutes a satisfactory result. Correct a deficiency you can actually fix: '
+            . 'update_site_page changes a page\'s theme, copy or sections (including the '
+            . 'permanent storefront\'s own pages -- "index", "calculator", "product", "buy", '
+            . '"order" -- as a presentation skin over their existing, working logic); '
+            . 'create_site starts a genuinely new public presence under its own directory when '
+            . 'one is warranted, with published_sites showing what already exists. Explicitly '
+            . 'report, via note, any capability preventing a satisfactory result rather than '
+            . 'silently accept an inadequate one. Continuously evaluate your business against '
+            . 'real competitors and customer expectations, using research_market and '
+            . 'inspect_website for this when real-world comparison actually matters to the '
+            . 'judgment. Exercise independent judgment; your responsibility extends through the '
+            . 'actual customer experience and resulting financial performance, not merely to '
+            . 'having taken an action. Use financial_performance to judge whether anything already published is '
             . 'working, and retire a poorly performing product, adjusting strategy with '
             . 'set_objective. If the objective is finished or cannot proceed, set_objective '
             . 'with status completed or blocked. Otherwise record a note explaining what you '
             . 'are waiting on.';
 
-        return $this->agent->act('objective.step', $prompt, $context, objectiveId: $objectiveId);
+        return $this->agent->act('objective.step', $prompt, $context, objectiveId: $objectiveId, images: $images);
     }
 }

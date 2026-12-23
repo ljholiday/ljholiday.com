@@ -48,18 +48,20 @@ final class ModelRouter
 
         $timeout = (int) ($this->config['timeout_seconds'] ?? 30);
         $maxTokens = (int) ($this->config['output_tokens'] ?? 8192);
+        $imageTokens = (int) ($this->config['image_tokens_per_image'] ?? 1500);
         $inputPrice = $tierConfig['input_price_per_million'] ?? 0.0;
         $cachedInputPrice = $tierConfig['cached_input_price_per_million'] ?? null;
         $outputPrice = $tierConfig['output_price_per_million'] ?? 0.0;
 
         return match ((string) ($tierConfig['provider'] ?? '')) {
-            'anthropic' => $this->anthropicClient($name, $maxTokens, $inputPrice, $cachedInputPrice, $outputPrice),
-            'openai' => $this->openAiClient($name, $maxTokens, $timeout, $inputPrice, $cachedInputPrice, $outputPrice),
+            'anthropic' => $this->anthropicClient($name, $maxTokens, $imageTokens, $inputPrice, $cachedInputPrice, $outputPrice),
+            'openai' => $this->openAiClient($name, $maxTokens, $timeout, $imageTokens, $inputPrice, $cachedInputPrice, $outputPrice),
             'ollama' => new OllamaProvider([
                 'base_url' => (string) (((array) ($this->config['ollama'] ?? []))['url'] ?? 'http://127.0.0.1:11434'),
                 'model' => $name,
                 'max_tokens' => $maxTokens,
                 'timeout_seconds' => $timeout,
+                'image_tokens_per_image' => $imageTokens,
                 'input_price_per_million' => $inputPrice,
                 'cached_input_price_per_million' => $cachedInputPrice,
                 'output_price_per_million' => $outputPrice,
@@ -71,6 +73,7 @@ final class ModelRouter
     private function anthropicClient(
         string $name,
         int $maxTokens,
+        int $imageTokens,
         float $inputPrice,
         ?float $cachedInputPrice,
         float $outputPrice,
@@ -86,6 +89,7 @@ final class ModelRouter
             'base_url' => (string) ($anthropic['base_url'] ?? 'https://api.anthropic.com'),
             'model' => $name,
             'max_tokens' => $maxTokens,
+            'image_tokens_per_image' => $imageTokens,
             'input_price_per_million' => $inputPrice,
             'cached_input_price_per_million' => $cachedInputPrice,
             'output_price_per_million' => $outputPrice,
@@ -96,6 +100,7 @@ final class ModelRouter
         string $name,
         int $maxTokens,
         int $timeout,
+        int $imageTokens,
         float $inputPrice,
         ?float $cachedInputPrice,
         float $outputPrice,
@@ -112,6 +117,7 @@ final class ModelRouter
             'model' => $name,
             'max_tokens' => $maxTokens,
             'timeout_seconds' => $timeout,
+            'image_tokens_per_image' => $imageTokens,
             'input_price_per_million' => $inputPrice,
             'cached_input_price_per_million' => $cachedInputPrice,
             'output_price_per_million' => $outputPrice,

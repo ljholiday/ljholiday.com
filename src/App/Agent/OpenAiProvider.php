@@ -20,7 +20,7 @@ final class OpenAiProvider implements AiProvider
 
     private readonly ModelPricing $pricing;
 
-    /** @param array{api_key: string, base_url: string, model: string, max_tokens: int, timeout_seconds: int, input_price_per_million: float, cached_input_price_per_million: ?float, output_price_per_million: float} $config */
+    /** @param array{api_key: string, base_url: string, model: string, max_tokens: int, timeout_seconds: int, input_price_per_million: float, cached_input_price_per_million: ?float, output_price_per_million: float, image_tokens_per_image?: int} $config */
     public function __construct(
         private readonly array $config,
         private readonly ArtifactGeneratorRegistry $artifactGenerators,
@@ -37,24 +37,30 @@ final class OpenAiProvider implements AiProvider
         return 'openai';
     }
 
-    public function estimateMaxCostCents(string $prompt, array $context): float
+    public function estimateMaxCostCents(string $prompt, array $context, array $images = []): float
     {
         $this->pricing->assertValid('OpenAI');
 
-        $estimatedInputTokens = (int) ceil(strlen($this->requestBody($prompt, $context)) / self::CHARS_PER_TOKEN_ESTIMATE);
+        // Text and images are estimated separately, deliberately: a base64 image's character
+        // count has no relation to the chars-per-token ratio text is estimated with, so it is
+        // never fed through that same heuristic -- it would either wildly over- or
+        // under-estimate depending on image size, for no real benefit over a flat per-image
+        // conservative figure.
+        $estimatedInputTokens = (int) ceil(strlen($this->requestBody($prompt, $context, [])) / self::CHARS_PER_TOKEN_ESTIMATE)
+            + count($images) * (int) ($this->config['image_tokens_per_image'] ?? 1500);
         $maxOutputTokens = (int) $this->config['max_tokens'];
 
         return $this->pricing->costCents($estimatedInputTokens, 0, $maxOutputTokens);
     }
 
-    public function propose(string $taskType, string $prompt, array $context): array
+    public function propose(string $taskType, string $prompt, array $context, array $images = []): array
     {
         if ($this->config['api_key'] === '') {
             throw new RuntimeException('OpenAI is not configured: set OPENAI_API_KEY.');
         }
         $this->pricing->assertValid('OpenAI');
 
-        $body = $this->requestBody($prompt, $context);
+        $body = $this->requestBody($prompt, $context, $images);
 
         $curl = curl_init(rtrim($this->config['base_url'], '/') . '/v1/responses');
         curl_setopt_array($curl, [
@@ -129,14 +135,30 @@ final class OpenAiProvider implements AiProvider
         ];
     }
 
-    /** @param array<string, mixed> $context */
-    private function requestBody(string $prompt, array $context): string
+    /**
+     * $images present switches the user message's content from a plain string to the
+     * Responses API's content-parts array shape (one input_text part plus one input_image part
+     * per image) -- the plain-string shape is kept whenever there are none, exactly reproducing
+     * every call this provider made before image support existed.
+     *
+     * @param array<string, mixed> $context
+     * @param list<string> $images
+     */
+    private function requestBody(string $prompt, array $context, array $images): string
     {
+        $text = $prompt . "\n\nContext:\n" . json_encode($context, JSON_THROW_ON_ERROR);
+        $userContent = $images === []
+            ? $text
+            : [
+                ['type' => 'input_text', 'text' => $text],
+                ...array_map(static fn (string $image): array => ['type' => 'input_image', 'image_url' => $image], $images),
+            ];
+
         return json_encode([
             'model' => $this->config['model'],
             'input' => [
                 ['role' => 'system', 'content' => ProposalContract::systemPrompt($this->artifactGenerators)],
-                ['role' => 'user', 'content' => $prompt . "\n\nContext:\n" . json_encode($context, JSON_THROW_ON_ERROR)],
+                ['role' => 'user', 'content' => $userContent],
             ],
             'max_output_tokens' => $this->config['max_tokens'],
         ], JSON_THROW_ON_ERROR);

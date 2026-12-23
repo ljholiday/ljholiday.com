@@ -87,6 +87,13 @@ return [
     'model' => [
         'timeout_seconds' => (int) $env('MODEL_TIMEOUT_SECONDS', '180'),
         'output_tokens' => (int) $env('MODEL_OUTPUT_TOKENS', $env('AI_MAX_TOKENS', '8192')),
+        // A conservative, provider-agnostic worst-case token count per attached image, used
+        // only to reserve budget before a call (AiProvider::estimateMaxCostCents()) -- the
+        // real, settled cost of a call that actually used an image still comes from the
+        // provider's own reported usage, never from this estimate. No publicly documented
+        // image-tokenization formula exists for this deployment's configured model, so this is
+        // deliberately a round, conservative placeholder rather than a fabricated precise one.
+        'image_tokens_per_image' => (int) $env('MODEL_IMAGE_TOKENS_PER_IMAGE', '1500'),
         'anthropic' => [
             'api_key' => $env('ANTHROPIC_API_KEY', $env('AI_API_KEY', '')),
             // Loopback-only, for tests/agent.php. Leave as the real API origin in production.
@@ -123,6 +130,20 @@ return [
         // protection entirely -- must never be true outside a test process; bin/console
         // preflight fails outright if this is ever set in a real environment's configuration.
         'allow_private_hosts' => $boolean('PAGE_FETCHER_ALLOW_PRIVATE_HOSTS', false),
+        // Google's PageSpeed Insights (Lighthouse) API: structured performance/accessibility/
+        // SEO/best-practices scores plus a real rendered screenshot, for a URL the agent names
+        // -- its own public pages or a competitor's. Free at low volume; a key raises the
+        // quota but is not required. Google's own infrastructure fetches the target URL, not
+        // this server, so PageContentFetcher's SSRF defenses do not apply here.
+        'pagespeed_api_key' => $env('PAGESPEED_API_KEY', ''),
+        // Loopback-only, for tests/site_presentation.php and tests/e2e.php. Leave as the real
+        // API origin everywhere else.
+        'pagespeed_api_base' => $env('PAGESPEED_API_BASE', 'https://www.googleapis.com'),
+        // What one inspection actually costs against the configured plan, in cents. 0 is a
+        // real, honest value for PageSpeed Insights' free tier, not a placeholder -- the same
+        // reserve-before-call discipline as every other paid capability, so this can be
+        // repointed at a paid provider later without any architectural change.
+        'website_inspection_cost_cents_per_call' => (float) $env('WEBSITE_INSPECTION_COST_CENTS_PER_CALL', '0'),
     ],
     // The admin dashboard's own authentication, isolated from everything else in the
     // application: a single owner password (hashed, never the plaintext), a /admin-scoped PHP

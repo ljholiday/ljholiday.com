@@ -10,13 +10,6 @@ use PDO;
 /** Owns the product and service registry: slugs, publication state and routing metadata. */
 final class ProductRepository
 {
-    /** Single-segment paths the framework, public assets or future system routes already own. */
-    private const RESERVED_SLUGS = [
-        '', 'admin', 'api', 'assets', 'buy', 'console', 'cron', 'favicon.ico',
-        'hello', 'orders', 'private', 'public', 'robots.txt', 'sitemap.xml',
-        'storage', 'stripe', 'vendor', 'website',
-    ];
-
     public function __construct(private readonly PDO $db)
     {
     }
@@ -124,7 +117,7 @@ final class ProductRepository
 
     public function isReservedSlug(string $slug): bool
     {
-        return in_array($slug, self::RESERVED_SLUGS, true);
+        return in_array($slug, ReservedSlugs::ALL, true);
     }
 
     private function assertAvailableSlug(string $slug): void
@@ -137,6 +130,13 @@ final class ProductRepository
         }
         if ($this->find($slug) !== null) {
             throw new DomainException("Slug is already registered: {$slug}");
+        }
+        // A product and an agent-created site share one slug namespace: either one claiming a
+        // name the other already holds would make /{slug} routing ambiguous.
+        $statement = $this->db->prepare('SELECT 1 FROM sites WHERE slug = ?');
+        $statement->execute([$slug]);
+        if ($statement->fetchColumn() !== false) {
+            throw new DomainException("Slug is already registered to a site: {$slug}");
         }
     }
 }

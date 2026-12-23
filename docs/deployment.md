@@ -30,6 +30,8 @@ external-activity control off:
 | `MODEL_TIMEOUT_SECONDS` | `180` | raise further if a reasoning-capable model at `MODEL_OUTPUT_TOKENS` still times out; a request that is still running server-side when the client gives up produces a real, billable `uncertain` proposal with no usable result (see "Cron configuration" below) |
 | `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` / `OLLAMA_URL` | blank/blank/`http://127.0.0.1:11434` | whichever provider credential(s) the enabled tiers' `MODEL_*_PROVIDER` values actually need, once provisioned |
 | `SEARCH_API_KEY` / `SEARCH_COST_CENTS_PER_QUERY` | blank/0 | the real search provider credential and its actual per-query cost under the configured plan |
+| `PAGESPEED_API_KEY` / `WEBSITE_INSPECTION_COST_CENTS_PER_CALL` | blank/0 | PageSpeed Insights works unauthenticated at a low rate limit; add a real Google API key and its quota's actual per-call cost (likely still `0`, as the API is free) if `inspect_website` needs a higher rate limit than the default quota gives |
+| `MODEL_IMAGE_TOKENS_PER_IMAGE` | `1500` | a conservative, flat estimate used only to size the worst-case budget reservation for a call that attaches an image; the real settled cost always comes from the provider's own reported usage, never this estimate |
 | `PAGE_FETCHER_ALLOW_PRIVATE_HOSTS` | `false` | **never** set this in real configuration — it exists only for `tests/agent.php`/`tests/e2e.php`'s own loopback fixture and disables `PageContentFetcher`'s SSRF protection entirely; `preflight` fails outright if it is ever true |
 
 Values that are host-identity (database credentials, API keys, the public
@@ -230,9 +232,9 @@ never implies any of the others are also on:
 | Capability | Control | Where | How to check | How to turn on |
 | --- | --- | --- | --- | --- |
 | AI inference | `ai_daily_budget_cents` | `operational_settings` (runtime) | `bin/console settings:get ai_daily_budget_cents` | `bin/console settings:set ai_daily_budget_cents <cents>` |
-| Commercial research | `research_enabled` | `operational_settings` (runtime) | `bin/console settings:get research_enabled` | `bin/console settings:set research_enabled true` |
+| Commercial research (including `inspect_website`) | `research_enabled` | `operational_settings` (runtime) | `bin/console settings:get research_enabled` | `bin/console settings:set research_enabled true` |
 | Correspondence | `OUTBOUND_MAIL_ENABLED` | `.env` (deployment) | read `.env`, or `preflight`'s communications check | edit `.env` once the business mailbox is provisioned, then redeploy |
-| Publication | `publication_enabled` | `operational_settings` (runtime) | `bin/console settings:get publication_enabled` | `bin/console settings:set publication_enabled true` |
+| Publication (products and sites, via `publish_site`) | `publication_enabled` | `operational_settings` (runtime) | `bin/console settings:get publication_enabled` | `bin/console settings:set publication_enabled true` |
 | Commerce | `CHECKOUT_ENABLED` (accept payment) + `COMMERCE_LIVE_AUTHORIZED` (charge for real) | `.env` (deployment) | read `.env`, or `preflight`'s commerce check | edit `.env` once Stripe is provisioned (and, separately, once ready to leave test mode), then redeploy |
 | Shelfpress reconciliation | `shelfpress_reconciliation_enabled` | `operational_settings` (runtime) | `bin/console settings:get shelfpress_reconciliation_enabled` | `bin/console settings:set shelfpress_reconciliation_enabled true` |
 

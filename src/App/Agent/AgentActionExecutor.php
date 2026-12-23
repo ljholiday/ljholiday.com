@@ -10,6 +10,8 @@ use LjHoliday\App\Agent\Artifacts\ArtifactGeneratorRegistry;
 use LjHoliday\App\Business\ActivityLog;
 use LjHoliday\App\Business\OperationalSettings;
 use LjHoliday\App\Business\ProductRepository;
+use LjHoliday\App\Business\SitePageRepository;
+use LjHoliday\App\Business\SiteRepository;
 use LjHoliday\App\Commerce\StripeProductService;
 use LjHoliday\App\Communications\ContactRepository;
 use LjHoliday\App\Communications\ConversationRepository;
@@ -34,9 +36,16 @@ final class AgentActionExecutor
         'update_product_price',
         'publish_product',
         'retire_product',
+        'inspect_website',
+        'create_site',
+        'update_site_page',
+        'publish_site',
+        'retire_site',
+        'revert_site_page',
     ];
 
     private const PRODUCT_TYPES = ['page', 'redirect', 'digital'];
+    private const INSPECTION_TARGETS = ['self', 'competitor'];
 
     public function __construct(
         private readonly ContactRepository $contacts,
@@ -52,6 +61,10 @@ final class AgentActionExecutor
         private readonly OperationalSettings $settings,
         private readonly string $productStoragePath,
         private readonly ArtifactGeneratorRegistry $artifactGenerators,
+        private readonly WebsiteInspectionService $websiteInspection,
+        private readonly SiteRepository $sites,
+        private readonly SitePageRepository $sitePages,
+        private readonly SitePresentationValidator $presentationValidator,
     ) {
     }
 
@@ -82,6 +95,12 @@ final class AgentActionExecutor
             'update_product_price' => $this->executeUpdateProductPrice($payload),
             'publish_product' => $this->executePublishProduct($payload),
             'retire_product' => $this->executeRetireProduct($payload),
+            'inspect_website' => $this->executeInspectWebsite($payload),
+            'create_site' => $this->executeCreateSite($payload),
+            'update_site_page' => $this->executeUpdateSitePage($payload),
+            'publish_site' => $this->executePublishSite($payload),
+            'retire_site' => $this->executeRetireSite($payload),
+            'revert_site_page' => $this->executeRevertSitePage($payload),
             default => throw new DomainException("Unknown agent action type: {$actionType}"),
         };
     }
@@ -459,5 +478,156 @@ final class AgentActionExecutor
         }
 
         $this->products->retire($slug);
+    }
+
+    /**
+     * Inspecting a URL -- the agent's own public pages or a competitor's -- via PageSpeed
+     * Insights. WebsiteInspectionService itself enforces research_enabled and reserves this
+     * call's real cost against both budget ceilings, the same discipline research_market
+     * already uses, so inspection spending can never bypass the operating budget.
+     *
+     * @param array<string, mixed> $payload
+     */
+    private function executeInspectWebsite(array $payload): void
+    {
+        $url = trim((string) ($payload['url'] ?? ''));
+        $target = (string) ($payload['target'] ?? '');
+        if ($url === '' || !in_array($target, self::INSPECTION_TARGETS, true)) {
+            throw new DomainException('Inspecting a website needs a url and a target of self or competitor.');
+        }
+
+        $objectiveId = $payload['objective_id'] ?? null;
+        if ($objectiveId !== null) {
+            $objectiveId = (int) $objectiveId;
+            if ($this->objectives->find($objectiveId) === null) {
+                throw new DomainException("Objective {$objectiveId} does not exist.");
+            }
+        }
+
+        $result = $this->websiteInspection->inspect($url, $target, $objectiveId);
+        $this->activity->record(
+            category: 'agent',
+            summary: "Inspected {$url} ({$target}): " . ($result['status'] === 'fetched' ? 'fetched.' : 'failed.'),
+        );
+    }
+
+    /**
+     * Agent-created public presences live under their own directory (/{slug}), never under
+     * /website -- the permanent storefront site -- and never by filename: the slug is a
+     * database row, not a path the agent ever writes to disk.
+     *
+     * @param array<string, mixed> $payload
+     */
+    private function executeCreateSite(array $payload): void
+    {
+        $slug = (string) ($payload['slug'] ?? '');
+        $name = trim((string) ($payload['name'] ?? ''));
+        $themeKey = (string) ($payload['theme_key'] ?? 'minimal');
+        $nav = is_array($payload['nav'] ?? null) ? $payload['nav'] : [];
+        if ($slug === '' || $name === '') {
+            throw new DomainException('A site needs a slug and a name.');
+        }
+
+        $validatedTheme = $this->presentationValidator->validateThemeKey($themeKey);
+        $validatedNav = $this->presentationValidator->validateNav($nav);
+
+        $this->sites->create($slug, $name, $validatedTheme, $validatedNav);
+    }
+
+    /**
+     * Writes a new version of one page, either on an agent-created site (full declarative
+     * sections, SitePresentationValidator::validatePageSpec) or on the permanent storefront
+     * site (a presentation skin over an already-working page,
+     * SitePresentationValidator::validateSkinSpec) -- never application code or arbitrary
+     * markup either way. A version is never overwritten: this always appends.
+     *
+     * @param array<string, mixed> $payload
+     */
+    private function executeUpdateSitePage(array $payload): void
+    {
+        $siteSlug = (string) ($payload['site_slug'] ?? '');
+        $pageSlug = (string) ($payload['page_slug'] ?? '');
+        $spec = is_array($payload['spec'] ?? null) ? $payload['spec'] : [];
+        if ($siteSlug === '' || !preg_match('/^[a-z0-9]+(?:-[a-z0-9]+)*$/D', $pageSlug)) {
+            throw new DomainException('Updating a page needs a site_slug and a page_slug of lowercase letters, digits and hyphens.');
+        }
+
+        $site = $siteSlug === SiteRepository::PERMANENT_SLUG
+            ? $this->sites->findOrCreatePermanentWebsiteSite()
+            : $this->sites->find($siteSlug);
+        if ($site === null) {
+            throw new DomainException("No site is registered at slug: {$siteSlug}");
+        }
+
+        $isPermanent = (bool) $site['is_permanent'];
+        $validatedSpec = $isPermanent
+            ? $this->presentationValidator->validateSkinSpec($spec)
+            : $this->presentationValidator->validatePageSpec($spec);
+
+        $this->sitePages->addVersion((int) $site['id'], $pageSlug, $validatedSpec, SitePresentationSchema::MAX_PAGES_PER_SITE);
+
+        $themeKey = isset($payload['theme_key']) ? $this->presentationValidator->validateThemeKey((string) $payload['theme_key']) : null;
+        $siteNav = !$isPermanent && is_array($payload['nav'] ?? null)
+            ? $this->presentationValidator->validateNav($payload['nav'])
+            : null;
+        if ($themeKey !== null || $siteNav !== null) {
+            $this->sites->updatePresentation((int) $site['id'], $themeKey, $siteNav);
+        }
+    }
+
+    /**
+     * Independently activated: refused while publication_enabled is false, the same discipline
+     * publish_product already uses -- the permanent storefront site is already always
+     * published, so this only ever applies to an agent-created site.
+     *
+     * @param array<string, mixed> $payload
+     */
+    private function executePublishSite(array $payload): void
+    {
+        if (!$this->settings->isPublicationEnabled()) {
+            throw new DomainException('Publication is not enabled (publication_enabled is false).');
+        }
+
+        $slug = (string) ($payload['slug'] ?? '');
+        if ($slug === '') {
+            throw new DomainException('Publishing a site needs a slug.');
+        }
+
+        $this->sites->publish($slug);
+    }
+
+    /** @param array<string, mixed> $payload */
+    private function executeRetireSite(array $payload): void
+    {
+        $slug = (string) ($payload['slug'] ?? '');
+        if ($slug === '') {
+            throw new DomainException('Retiring a site needs a slug.');
+        }
+
+        $this->sites->retire($slug);
+    }
+
+    /**
+     * Rollback is never a destructive rewrite: this always appends a new version whose spec
+     * copies the named earlier version's, so the version being reverted *from* is preserved
+     * too -- full history stays on file regardless of how many times a page is reverted.
+     *
+     * @param array<string, mixed> $payload
+     */
+    private function executeRevertSitePage(array $payload): void
+    {
+        $siteSlug = (string) ($payload['site_slug'] ?? '');
+        $pageSlug = (string) ($payload['page_slug'] ?? '');
+        $toVersion = (int) ($payload['to_version'] ?? 0);
+        if ($siteSlug === '' || $pageSlug === '' || $toVersion <= 0) {
+            throw new DomainException('Reverting a page needs a site_slug, a page_slug and a positive to_version.');
+        }
+
+        $site = $this->sites->find($siteSlug);
+        if ($site === null) {
+            throw new DomainException("No site is registered at slug: {$siteSlug}");
+        }
+
+        $this->sitePages->revertToVersion((int) $site['id'], $pageSlug, $toVersion);
     }
 }

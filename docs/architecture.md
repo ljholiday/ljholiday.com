@@ -734,23 +734,83 @@ commercial research — this phase covers only the first.
   trust, so it uses a light, readable theme of its own.
 
 Not yet built: an autonomous Bluesky presence and continuous social
-listening/commercial research (the next two recommended phases), and any
-persistent record of communities, their participation rules, or which
-public contributions actually attracted a visitor or a customer.
+listening/commercial research, and any persistent record of communities,
+their participation rules, or which public contributions actually
+attracted a visitor or a customer.
 
 **Commercial ownership is the agent's, not ours.** The owner provides
 infrastructure, authority, capital and constraints; the agent owns
 commercial execution and quality. `AgentReasoningHandler`'s own reasoning
-prompt now states this explicitly: publishing a product is an action,
+prompt states this explicitly: publishing a product is an action,
 successfully presenting and selling it is the objective, and the agent is
 expected to inspect its own public-facing work as a prospective customer
 would, correct deficiencies with the capabilities it has, and report —
 via `note` — any capability that prevents a satisfactory result, rather
 than treat successful execution of an action as itself a satisfactory
-outcome. Whether the agent's current capabilities (manufacturing formats,
-`research_market`'s search-driven evidence, no general page-fetch or
-visual-inspection tool of its own) are actually sufficient to fulfill
-this responsibility is an open question, not yet resolved either way.
+outcome. The capabilities below exist specifically to let the agent
+fulfill this responsibility, rather than only perform it in principle.
+
+### Structured inspection and visual evaluation
+
+`inspect_website` calls Google's PageSpeed Insights (Lighthouse) API —
+free, no infrastructure of our own — for performance, accessibility, SEO
+and best-practices scores plus the specific audits that failed, against
+either the agent's own published pages or a competitor's. Lighthouse's
+own `final-screenshot` audit already returns a real rendered screenshot
+of the page, which is sufficient for genuine visual judgment; no separate
+screenshot provider was introduced. `WebsiteInspectionService` reserves
+and settles its cost through the same `AgentProposalRepository` ledger
+every AI call uses, gated independently by `research_enabled`, and
+records each inspection (scores, issues, screenshot) via
+`WebsiteInspectionRepository`. `AgentReasoningHandler` surfaces each
+inspection's scores and issues as text context on the next reasoning
+cycle and attaches its screenshot, when present, as an image to the
+reasoning call itself — the agent sees the page, not just a number.
+
+### Image input, on the existing budget
+
+`AiProvider::propose()`/`estimateMaxCostCents()` accept an `$images`
+parameter (a list of `data:` URIs), implemented for all three providers
+(OpenAI, Anthropic, Ollama) in each one's own content-block shape. There
+is no separate budget pool for visual reasoning: an image's estimated
+token cost (`model.image_tokens_per_image`, a conservative flat estimate
+— no real tokenization formula exists for a hypothetical configured
+model) is added to the same worst-case reservation every call makes
+against `ai_daily_budget_cents`/`total_operating_capital_cents`, and the
+real settled cost always comes from the provider's own reported usage,
+exactly as it already did for text.
+
+### Declarative site creation and presentation management
+
+The agent never writes raw HTML, CSS or JavaScript. `create_site`,
+`update_site_page`, `publish_site`, `retire_site` and `revert_site_page`
+let it build independent public sites under their own directory
+(`SiteRepository`/`SitePageRepository`), each page a closed, validated
+grammar (`SitePresentationSchema`/`SitePresentationValidator`) of
+sections — `hero`, `text_block`, `feature_grid`, `product_list`, `cta` —
+rendered into trusted, escaped HTML by `SitePresentationRenderer`. There
+is deliberately no testimonial section type: fabricated testimonials are
+excluded by the grammar itself, not by prompt instruction. A
+`product_list` section always queries real, currently published products
+live; the agent can reference them but never fabricate one. Five closed
+theme presets (`public/assets/themes.css`) give each site real, distinct
+visual design without the agent touching CSS directly. Every page write
+is a new, insert-only version (`site_page_versions`); nothing is ever
+overwritten or deleted, so `revert_site_page` is itself just another new
+version, and full history always stays on file.
+
+The permanent storefront (`SiteRepository::PERMANENT_SLUG`) is one
+specific site row the agent cannot retire. Its pages take a narrower
+"presentation skin" (`theme_key` plus an optional headline/subcopy)
+rather than full sections, layered over the existing, already-working
+storefront logic — `WebsiteController`, `ProductController` and
+`OrderController` read this skin for the `index`, `calculator`, `product`,
+`buy` and `order` pages and fall back to their current hardcoded copy
+when none has been set. This is how `update_site_page` reaches the
+actual product purchase pages, bringing them inside the agent's
+presentation authority alongside sites it builds from nothing. Slugs are
+checked for collision across both products and agent-created sites in
+both directions, so the two namespaces can never overlap.
 
 ## Operating authority
 

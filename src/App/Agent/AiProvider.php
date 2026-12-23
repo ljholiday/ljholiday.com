@@ -11,23 +11,31 @@ namespace LjHoliday\App\Agent;
 interface AiProvider
 {
     /**
+     * $images is a list of data: URIs (e.g. a website screenshot) attached alongside the text
+     * prompt, for a provider/model that accepts image input -- empty for an ordinary call.
+     *
      * @param array<string, mixed> $context
+     * @param list<string> $images
      * @return array{action_type: string, action_payload: array<string, mixed>, rationale: string, model: string, prompt_tokens: int, completion_tokens: int, cached_tokens: int, cost_cents: float}
      */
-    public function propose(string $taskType, string $prompt, array $context): array;
+    public function propose(string $taskType, string $prompt, array $context, array $images = []): array;
 
     /** A short, stable identifier for cost/usage accounting, e.g. "anthropic", "openai", "scripted". */
     public function name(): string;
 
     /**
-     * The highest cost a call with this exact prompt and context could possibly incur, used to
-     * reserve budget before the call is made. Takes the real prompt and context, not just a
-     * length, because the estimate must account for the provider's own system prompt and
-     * request overhead, not only what the caller supplies. Must throw rather than return a
-     * value computed from missing or non-positive pricing: an unpriced provider fails closed,
-     * never free.
+     * The highest cost a call with this exact prompt, context and images could possibly incur,
+     * used to reserve budget before the call is made. Takes the real prompt and context, not
+     * just a length, because the estimate must account for the provider's own system prompt and
+     * request overhead, not only what the caller supplies. An image's own contribution is a
+     * separate, conservative per-image token estimate (see ModelPricing/config
+     * model.image_tokens_per_image) -- the real, settled cost always comes from the provider's
+     * own reported usage, never from this estimate. Must throw rather than return a value
+     * computed from missing or non-positive pricing: an unpriced provider fails closed, never
+     * free.
      *
      * @param array<string, mixed> $context
+     * @param list<string> $images
      */
-    public function estimateMaxCostCents(string $prompt, array $context): float;
+    public function estimateMaxCostCents(string $prompt, array $context, array $images = []): float;
 }

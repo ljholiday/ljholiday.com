@@ -48,8 +48,12 @@ final class AgentService
      * @param ?int $objectiveId the objective this call is reasoning about, if any -- recorded
      *     on the proposal so a later cycle can see and detect repetition in this objective's
      *     own history specifically, never another's; null for an ad-hoc call with no objective
+     * @param list<string> $images data: URIs (e.g. a website screenshot) attached for a
+     *     provider/model that accepts image input; their cost is reserved and settled through
+     *     this exact same ai_daily_budget_cents/total_operating_capital_cents reservation as
+     *     everything else -- there is no separate budget pool for visual reasoning
      */
-    public function act(string $taskType, string $prompt, array $context, ModelTier $tier = ModelTier::Frontier, ?int $objectiveId = null): array
+    public function act(string $taskType, string $prompt, array $context, ModelTier $tier = ModelTier::Frontier, ?int $objectiveId = null, array $images = []): array
     {
         if ($this->settings->isSuspended()) {
             throw new DomainException('The owner has suspended discretionary activity.');
@@ -57,7 +61,7 @@ final class AgentService
 
         $provider = $this->router->clientFor($tier);
 
-        $estimatedMaxCostCents = $provider->estimateMaxCostCents($prompt, $context);
+        $estimatedMaxCostCents = $provider->estimateMaxCostCents($prompt, $context, $images);
 
         $dailyBudgetCents = (float) $this->settings->get('ai_daily_budget_cents', '0');
         $totalCapitalCents = (float) $this->settings->get('total_operating_capital_cents', '0');
@@ -79,7 +83,7 @@ final class AgentService
         );
 
         try {
-            $proposal = $provider->propose($taskType, $prompt, $context);
+            $proposal = $provider->propose($taskType, $prompt, $context, $images);
         } catch (AiProviderUncertainException $error) {
             // No response reached us at all: billing is genuinely unknown, not zero. Leave
             // cost_cents exactly as reserve() set it (the worst-case estimate) rather than
