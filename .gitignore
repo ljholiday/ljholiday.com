@@ -2,6 +2,7 @@
 /.env.bak-*
 /backups/
 /.phpunit.cache/
+/error_log
 /storage/logs/*.log
 !/storage/logs/.gitkeep
 /storage/products/*
