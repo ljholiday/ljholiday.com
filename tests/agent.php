@@ -184,6 +184,10 @@ $downloadFile = dirname(__DIR__) . '/storage/products/' . $productSlug . '.txt';
 
 $cleanupData = static function () use ($pdo, $taskType, $respondentEmail, $otherEmail, $leadEmail, $productSlug, $downloadFile): void {
     $pdo->prepare('DELETE FROM agent_proposals WHERE task_type = ?')->execute([$taskType]);
+    // AgentReasoningHandler reasons under its own fixed task_type ('objective.step'), not this
+    // suite's ad-hoc one, and now records objective_id on every such proposal -- these must go
+    // before the objectives delete below, or its FK refuses the delete.
+    $pdo->prepare("DELETE FROM agent_proposals WHERE objective_id IN (SELECT id FROM objectives WHERE description LIKE 'test-phase4-objective%')")->execute();
     $pdo->prepare('DELETE FROM suppressions WHERE email = ?')->execute([$leadEmail]);
     $pdo->prepare("DELETE FROM activity_log WHERE category = 'agent' AND summary IN (?, ?, ?)")->execute([
         'Nothing needs a response yet.', 'Should never run.', 'Scheduled step.',

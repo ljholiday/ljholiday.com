@@ -123,12 +123,21 @@ final class AgentReasoningHandler implements TaskHandler
             }
 
             try {
-                $this->reasonAbout($objective);
+                $proposal = $this->reasonAbout($objective);
                 // The provider resolved and the call completed: any earlier unavailability
                 // notice no longer describes the current state, so a future outage notifies
                 // fresh rather than staying permanently suppressed by a one-time flag.
                 $this->clearProviderUnavailableNotice();
                 $this->objectives->recordReasoningSuccess((int) $objective['id']);
+
+                // A rejection never throws (AgentService::act() settles it and returns
+                // normally -- a valid proposal correctly refused is not an infrastructure
+                // failure), so it is invisible to recordReasoningFailure()'s streak above.
+                // Checked here instead, from this objective's own real history, so repeating
+                // the exact same refused action is caught on its own terms.
+                if ($proposal['status'] === 'rejected') {
+                    $this->checkRejectionStreak((int) $objective['id']);
+                }
             } catch (DomainException $error) {
                 // Suspended, or a budget ceiling reached: nothing else will succeed this cycle either.
                 if (str_contains($error->getMessage(), 'total authorized operating capital')) {
@@ -243,32 +252,74 @@ final class AgentReasoningHandler implements TaskHandler
     }
 
     /**
-     * Automatically blocks an objective whose own reasoning attempts have now failed
-     * MAX_CONSECUTIVE_REASONING_FAILURES times in a row -- the same 'blocked' status a human or
-     * the model's own set_objective action can already set, so `all('active')` simply stops
-     * iterating it from the next cycle on: no further spend is reserved or attempted for it
-     * until the owner explicitly reactivates it (status back to 'active' via the admin
-     * dashboard or agent:objective:set). Every other objective's own due/active state is
-     * untouched, and so is every fulfillment task (replying to someone who already reached out,
-     * delivering what was already sold) -- this only ever affects discretionary reasoning about
-     * this one objective.
+     * Automatically blocks an objective -- the same 'blocked' status a human or the model's own
+     * set_objective action can already set, so `all('active')` simply stops iterating it from
+     * the next cycle on: no further spend is reserved or attempted for it until the owner
+     * explicitly reactivates it (status back to 'active' via the admin dashboard or
+     * agent:objective:set). Every other objective's own due/active state is untouched, and so
+     * is every fulfillment task (replying to someone who already reached out, delivering what
+     * was already sold) -- this only ever affects discretionary reasoning about this one
+     * objective. Shared by both triggers that can reach this state -- repeated infrastructure
+     * failure and repeated equivalent rejection -- so there is exactly one block-and-notify path.
+     *
+     * @param array<string, mixed> $detail
      */
-    private function blockAfterRepeatedFailures(int $objectiveId, int $failureCount, string $lastReason): void
+    private function autoBlockObjective(int $objectiveId, string $reason, array $detail): void
     {
-        $this->objectives->block(
-            $objectiveId,
-            "Automatically blocked after {$failureCount} consecutive reasoning failures. Last reason: {$lastReason}",
-        );
+        $this->objectives->block($objectiveId, $reason);
         $taskId = $this->activity->record(
             category: 'agent',
-            summary: "Objective #{$objectiveId} was automatically blocked after {$failureCount} consecutive reasoning failures.",
+            summary: "Objective #{$objectiveId} was automatically blocked: {$reason}",
             subjectType: 'objective',
             subjectId: (string) $objectiveId,
             level: 'error',
-            detail: ['last_failure_reason' => $lastReason],
+            detail: $detail,
             requiresOwnerAttention: true,
         );
         $this->lastObjectiveBlockedNotificationTaskId = $taskId;
+    }
+
+    private function blockAfterRepeatedFailures(int $objectiveId, int $failureCount, string $lastReason): void
+    {
+        $this->autoBlockObjective(
+            $objectiveId,
+            "Automatically blocked after {$failureCount} consecutive reasoning failures. Last reason: {$lastReason}",
+            ['last_failure_reason' => $lastReason],
+        );
+    }
+
+    /**
+     * An objective whose last MAX_CONSECUTIVE_REASONING_FAILURES (or more) proposals were all
+     * rejections of the exact same action_type for the exact same rejection_reason is not
+     * learning from the feedback in its own recent_proposals -- it is proposing the same
+     * refused action again unchanged. Detected by walking this objective's own real history
+     * from most recent, never a separately maintained counter: a derived value can never desync
+     * from what agent_proposals actually recorded. Independent of, and never touching,
+     * recordReasoningFailure()'s own consecutive_failure_count -- a rejection never throws, so
+     * it never reaches that mechanism, and a thrown failure never reaches this one.
+     */
+    private function checkRejectionStreak(int $objectiveId): void
+    {
+        $recent = $this->proposals->recentForObjective($objectiveId, self::MAX_CONSECUTIVE_REASONING_FAILURES);
+        if (count($recent) < self::MAX_CONSECUTIVE_REASONING_FAILURES) {
+            return;
+        }
+
+        $actionType = $recent[0]['action_type'];
+        $reason = $recent[0]['rejection_reason'];
+
+        foreach ($recent as $proposal) {
+            if ($proposal['status'] !== 'rejected' || $proposal['action_type'] !== $actionType || $proposal['rejection_reason'] !== $reason) {
+                return;
+            }
+        }
+
+        $this->autoBlockObjective(
+            $objectiveId,
+            'Automatically blocked after ' . count($recent) . " consecutive rejections of "
+                . "{$actionType} for the same reason: {$reason}",
+            ['action_type' => $actionType, 'rejection_reason' => $reason],
+        );
     }
 
     private function clearProviderUnavailableNotice(): void
@@ -288,8 +339,12 @@ final class AgentReasoningHandler implements TaskHandler
         return strtotime((string) $objective['last_reasoned_at']) <= time() - self::COOLDOWN_MINUTES * 60;
     }
 
-    /** @param array<string, mixed> $objective */
-    private function reasonAbout(array $objective): void
+    /**
+     * @param array<string, mixed> $objective
+     * @return array<string, mixed> the settled proposal, so handle() can check whether a valid
+     *     proposal was cleanly rejected (never thrown) and act on its own rejection streak
+     */
+    private function reasonAbout(array $objective): array
     {
         $objectiveId = (int) $objective['id'];
 
@@ -355,13 +410,21 @@ final class AgentReasoningHandler implements TaskHandler
                 static fn (array $p): array => ['id' => (int) $p['id'], 'email' => $p['email'], 'rationale' => $p['rationale']],
                 array_slice($this->prospects->all('discovered'), 0, 5),
             ),
+            // This objective's own recent proposal history, not the business's global one: a
+            // rejection or failure's real reason and the exact payload that drew it, so the
+            // model can see precisely what it must address rather than repeat -- the only
+            // source the auto-block-after-three-equivalent-rejections check below also reads.
             'recent_proposals' => array_map(
                 static fn (array $p): array => [
                     'action_type' => $p['action_type'],
                     'status' => $p['status'],
                     'rationale' => $p['rationale'],
+                    'rejection_reason' => $p['rejection_reason'],
+                    'action_payload' => $p['action_payload'] !== null
+                        ? json_decode((string) $p['action_payload'], true)
+                        : null,
                 ],
-                $this->proposals->recent(8),
+                $this->proposals->recentForObjective($objectiveId, 10),
             ),
             // Financial performance evaluation: real revenue/expense, overall and per product,
             // so the model can judge whether an already-published product is working and
@@ -385,6 +448,11 @@ final class AgentReasoningHandler implements TaskHandler
                     'format_key' => $g->key,
                     'description' => $g->description,
                     'limitations' => $g->limitations,
+                    // The exact same instructions ProposalContract::systemPrompt() itself was
+                    // built from -- how to actually construct a valid spec for this format, not
+                    // just that it exists -- so this and the reasoning contract can never
+                    // disagree about what a valid spec looks like.
+                    'spec_instructions' => $g->generator->promptInstructions(),
                 ],
                 $this->artifactGenerators->all(),
             ),
@@ -417,8 +485,15 @@ final class AgentReasoningHandler implements TaskHandler
             . 'research_evidence entries have retrieval_status fetched -- a search result whose '
             . 'own source page was never actually retrieved cannot support that decision. Once '
             . 'an opportunity is approved, create a product naming the manufacturing_capabilities '
-            . 'format_key it actually needs (default markdown.text if the content is simply '
-            . 'written prose, not a placeholder); price a draft product once it has a '
+            . 'format_key its deliverable actually needs (default markdown.text for simple '
+            . 'written prose, not a placeholder) as "format", and a "spec" built exactly to that '
+            . "format's own spec_instructions -- every registered format's spec_instructions "
+            . 'describes its required shape, real constraints and a worked example; a format not '
+            . 'listed in manufacturing_capabilities cannot be used regardless of what the '
+            . 'opportunity itself describes. If recent_proposals shows a rejected or failed '
+            . 'attempt for this same objective, address its specific rejection_reason before '
+            . 'retrying the same or a similar action -- do not repeat an action_payload that was '
+            . 'already refused for a reason you have not corrected. Price a draft product once it has a '
             . 'deliverable; publish a priced product only while activation.publication_enabled '
             . 'is true. To acquire a customer, first research_market (only while '
             . 'activation.research_enabled is true) for where real prospects for this product '
@@ -434,6 +509,6 @@ final class AgentReasoningHandler implements TaskHandler
             . 'with status completed or blocked. Otherwise record a note explaining what you '
             . 'are waiting on.';
 
-        $this->agent->act('objective.step', $prompt, $context);
+        return $this->agent->act('objective.step', $prompt, $context, objectiveId: $objectiveId);
     }
 }
