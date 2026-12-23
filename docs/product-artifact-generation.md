@@ -43,9 +43,7 @@ codebase already uses elsewhere, applied to artifact generation:
   `(format, generator)` pairs. The model cannot ask for a format that isn't
   registered; there is no "generic renderer" that interprets arbitrary
   model-authored templates or code.
-- **Claims are checked, never trusted.** `executeDiscoverProspect()` doesn't
-  trust the model's rationale that a source "invites contact" — it greps the
-  evidence's own retrieved text for a fixed phrase. `executeEvaluateOpportunity()`
+- **Claims are checked, never trusted.** `executeEvaluateOpportunity()`
   doesn't trust that evidence supports an approval — it checks
   `retrieval_status === 'fetched'` in code. A product's format claim gets the
   same treatment: checked against what was actually generated, not inferred
@@ -233,18 +231,16 @@ Two points, both in code, neither trusting the model's own text:
   generator's own rules (section 6, step 1) — refused before generation is
   attempted, exactly like an unapproved opportunity is refused before a
   product row is even created.
-- **At `publish_product` time:** a new, narrow, literal check — the kind
-  `detectContactInvitationSignal()` already uses for contact invitations,
-  not a judgment call — on the opportunity's `description` and the product's
+- **At `publish_product` time:** a new, narrow, literal check, not a
+  judgment call, on the opportunity's `description` and the product's
   `name`: if either contains one of a fixed set of format-naming words
   (`spreadsheet`, `workbook`, `excel`, `.xlsx`, `pdf`, …) that names a
   *different* registered format than `metadata['artifact_format']` actually
   records, publication is refused with a specific error naming the mismatch.
-  This cannot catch every possible phrasing — it isn't meant to; it is the
-  same bounded, literal, no-judgment-call safety net
-  `CONTACT_INVITATION_PHRASES` already is, catching the exact failure mode
-  that prompted this proposal (sell "spreadsheet", deliver text) without
-  pretending to be a general claims-verification system.
+  This cannot catch every possible phrasing — it isn't meant to; it is a
+  bounded, literal, no-judgment-call safety net, catching the exact failure
+  mode that prompted this proposal (sell "spreadsheet", deliver text)
+  without pretending to be a general claims-verification system.
 
 ## 9. Security summary
 

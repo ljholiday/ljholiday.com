@@ -26,13 +26,10 @@ final class AgentActionExecutor
     public const ACTION_TYPES = [
         'note',
         'reply',
-        'outreach',
         'set_objective',
         'propose_opportunity',
         'evaluate_opportunity',
         'research_market',
-        'discover_prospect',
-        'qualify_prospect',
         'create_product',
         'update_product_price',
         'publish_product',
@@ -40,18 +37,6 @@ final class AgentActionExecutor
     ];
 
     private const PRODUCT_TYPES = ['page', 'redirect', 'digital'];
-
-    /**
-     * The independent, code-level check for "does this source actually invite contact" --
-     * deliberately crude and literal rather than any judgment call, so authorization to
-     * discover a prospect never depends on what the model's own rationale claims. A source's
-     * retrieved content must contain one of these phrases, or discovery is refused outright.
-     */
-    private const CONTACT_INVITATION_PHRASES = [
-        'contact us', 'contact me', 'get in touch', 'reach out', 'reach us',
-        'inquiries', 'inquire', 'looking for', 'interested in', 'request a quote',
-        'sign up', 'subscribe', 'join our', 'email us', 'drop us a line', 'apply now',
-    ];
 
     public function __construct(
         private readonly ContactRepository $contacts,
@@ -61,7 +46,6 @@ final class AgentActionExecutor
         private readonly ObjectiveRepository $objectives,
         private readonly OpportunityRepository $opportunities,
         private readonly ProductRepository $products,
-        private readonly ProspectRepository $prospects,
         private readonly ResearchEvidenceRepository $evidence,
         private readonly CommercialResearchService $research,
         private readonly StripeProductService $stripeProducts,
@@ -76,9 +60,11 @@ final class AgentActionExecutor
      * validation; the caller is responsible for authorization (suspension, budget) upstream.
      *
      * $context is the task's own caller-supplied, trusted context -- not the model's output.
-     * For 'reply' and 'outreach' it is the sole source of who the message goes to: the model's
-     * payload supplies only the drafted content, never the recipient, so a task can never be
-     * made to correspond with someone outside what it was actually authorized to contact.
+     * For 'reply' it is the sole source of who the message goes to: the model's payload
+     * supplies only the drafted content, never the recipient, so a task can never be made to
+     * correspond with someone outside what it was actually authorized to contact. There is no
+     * agent-initiated action that starts a new conversation of its own: email exists here only
+     * to reply to one already underway.
      *
      * @param array<string, mixed> $payload
      * @param array<string, mixed> $context
@@ -88,13 +74,10 @@ final class AgentActionExecutor
         match ($actionType) {
             'note' => $this->executeNote($payload),
             'reply' => $this->executeReply($payload, $context),
-            'outreach' => $this->executeOutreach($payload, $context),
             'set_objective' => $this->executeSetObjective($payload),
             'propose_opportunity' => $this->executeProposeOpportunity($payload),
             'evaluate_opportunity' => $this->executeEvaluateOpportunity($payload),
             'research_market' => $this->executeResearchMarket($payload),
-            'discover_prospect' => $this->executeDiscoverProspect($payload),
-            'qualify_prospect' => $this->executeQualifyProspect($payload),
             'create_product' => $this->executeCreateProduct($payload),
             'update_product_price' => $this->executeUpdateProductPrice($payload),
             'publish_product' => $this->executePublishProduct($payload),
@@ -147,39 +130,6 @@ final class AgentActionExecutor
             $body,
             conversationId: $conversationId,
         );
-    }
-
-    /**
-     * Customer acquisition: outbound correspondence that starts a new conversation rather than
-     * replying to one. Discretionary, not fulfillment -- suspension actually holds it. The
-     * recipient is an authorized prospect_id from $context, never an address the model
-     * supplies -- and that prospect must already be qualified and not yet contacted, which
-     * (since a prospect is one row per email, never per product) is what actually makes
-     * duplicate contact across products structurally impossible, not just discouraged.
-     *
-     * @param array<string, mixed> $payload
-     * @param array<string, mixed> $context
-     */
-    private function executeOutreach(array $payload, array $context): void
-    {
-        $identity = (string) ($context['identity'] ?? '');
-        $prospectId = (int) ($context['prospect_id'] ?? 0);
-        $subject = trim((string) ($payload['subject'] ?? ''));
-        $body = trim((string) ($payload['body'] ?? ''));
-        if ($identity === '' || $prospectId <= 0 || $subject === '' || $body === '') {
-            throw new DomainException('Outreach needs an authorized identity and prospect_id, a subject and a non-empty body.');
-        }
-
-        $prospect = $this->prospects->find($prospectId);
-        if ($prospect === null) {
-            throw new DomainException("Prospect {$prospectId} does not exist.");
-        }
-        if ($prospect['status'] !== 'qualified') {
-            throw new DomainException("Prospect {$prospectId} is not qualified for contact (status: {$prospect['status']}).");
-        }
-
-        $this->outbound->compose($identity, (string) $prospect['email'], $subject, $body, category: 'discretionary');
-        $this->prospects->markContacted($prospectId);
     }
 
     /** @param array<string, mixed> $payload */
@@ -308,95 +258,6 @@ final class AgentActionExecutor
     }
 
     /**
-     * Authorization to discover a prospect is enforced here independently of whatever
-     * rationale the model writes: a real approved opportunity names the permitted purpose, a
-     * real fetched evidence row names the source, and that evidence's own retrieved content
-     * must actually contain an invitation to be contacted -- a fixed, literal phrase check, not
-     * a judgment call -- or discovery is refused outright regardless of the stated rationale.
-     *
-     * @param array<string, mixed> $payload
-     */
-    private function executeDiscoverProspect(array $payload): void
-    {
-        $opportunityId = (int) ($payload['opportunity_id'] ?? 0);
-        $evidenceId = (int) ($payload['research_evidence_id'] ?? 0);
-        $email = strtolower(trim((string) ($payload['email'] ?? '')));
-        $channel = trim((string) ($payload['channel'] ?? 'email'));
-        $rationale = trim((string) ($payload['rationale'] ?? ''));
-        if ($opportunityId <= 0 || $evidenceId <= 0 || !filter_var($email, FILTER_VALIDATE_EMAIL) || $rationale === '') {
-            throw new DomainException('A prospect needs an opportunity_id (the permitted purpose), a research_evidence_id, a valid email and a rationale.');
-        }
-
-        $opportunity = $this->opportunities->find($opportunityId);
-        if ($opportunity === null) {
-            throw new DomainException("Opportunity {$opportunityId} does not exist.");
-        }
-        if ($opportunity['status'] !== 'approved') {
-            throw new DomainException("Opportunity {$opportunityId} is not approved; contact is not permitted for it.");
-        }
-
-        $evidence = $this->evidence->find($evidenceId);
-        if ($evidence === null) {
-            throw new DomainException("Research evidence #{$evidenceId} does not exist.");
-        }
-        $evidenceObjectiveId = $evidence['objective_id'] !== null ? (int) $evidence['objective_id'] : null;
-        $opportunityObjectiveId = $opportunity['objective_id'] !== null ? (int) $opportunity['objective_id'] : null;
-        if ($evidenceObjectiveId !== $opportunityObjectiveId) {
-            throw new DomainException("Evidence #{$evidenceId} belongs to a different objective than opportunity {$opportunityId}.");
-        }
-        if ($evidence['retrieval_status'] !== 'fetched') {
-            throw new DomainException("Evidence #{$evidenceId} was never actually retrieved (status: {$evidence['retrieval_status']}); it cannot authorize contact.");
-        }
-
-        $signal = $this->detectContactInvitationSignal((string) $evidence['retrieved_excerpt']);
-        if ($signal === null) {
-            throw new DomainException("Evidence #{$evidenceId}'s own retrieved content does not contain an actual invitation to be contacted; discovery is refused regardless of rationale.");
-        }
-
-        $this->prospects->discover(
-            $email,
-            $channel === '' ? 'email' : $channel,
-            $evidenceId,
-            $rationale,
-            $opportunityId,
-            (string) $evidence['source_url'],
-            $signal,
-        );
-    }
-
-    private function detectContactInvitationSignal(string $excerpt): ?string
-    {
-        $lowered = strtolower($excerpt);
-        foreach (self::CONTACT_INVITATION_PHRASES as $phrase) {
-            if (str_contains($lowered, $phrase)) {
-                return $phrase;
-            }
-        }
-
-        return null;
-    }
-
-    /** @param array<string, mixed> $payload */
-    private function executeQualifyProspect(array $payload): void
-    {
-        $prospectId = (int) ($payload['prospect_id'] ?? 0);
-        $rationale = trim((string) ($payload['rationale'] ?? ''));
-        if ($prospectId <= 0 || $rationale === '') {
-            throw new DomainException('Qualifying a prospect needs a prospect_id and a rationale.');
-        }
-
-        $prospect = $this->prospects->find($prospectId);
-        if ($prospect === null) {
-            throw new DomainException("Prospect {$prospectId} does not exist.");
-        }
-        if ($prospect['status'] !== 'discovered') {
-            throw new DomainException("Prospect {$prospectId} is not awaiting qualification (status: {$prospect['status']}).");
-        }
-
-        $this->prospects->qualify($prospectId, $rationale);
-    }
-
-    /**
      * For a digital product, 'format' names a registered ArtifactGeneratorRegistry key and
      * 'spec' is that format's own structured input -- the model proposes the spec, the
      * registered generator (deterministic PHP, never the model) actually produces the bytes.
@@ -468,8 +329,7 @@ final class AgentActionExecutor
     /**
      * The one place both the "before manufacturing" (executeCreateProduct) and "before
      * publication" (executePublishProduct) claims-match checks actually run -- a fixed, literal
-     * keyword check, never a judgment call, exactly like detectContactInvitationSignal() above.
-     * A claim naming no registered format at all is not a conflict with anything; only a claim
+     * keyword check, never a judgment call. A claim naming no registered format at all is not a conflict with anything; only a claim
      * for a *different* registered format than the one actually in use is refused.
      */
     private function assertClaimedFormatMatches(string $claimText, string $actualFormatKey): void

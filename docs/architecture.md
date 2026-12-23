@@ -189,24 +189,21 @@ reasoning tier (`ModelTier`/`ModelRouter` — see below), not by name.
   by default, across AI cost, every ledger expense and every administrative
   expense together) would be exceeded. `$context` is supplied by the calling
   code, never the model, and
-  is the sole source the executor trusts for a reply's or outreach's
-  recipient — the model drafts content, never picks who it goes to.
+  is the sole source the executor trusts for a reply's recipient — the
+  model drafts content, never picks who it goes to. There is no
+  agent-initiated action that starts a new conversation of its own: email
+  exists only to reply to one already underway.
 - `AgentActionExecutor` — the closed action set, one bounded tool per
   capability: `note`, `reply` (fulfillment — composes through Phase 3's
   `OutboundMessageService` into the conversation `$context` authorized, not
-  one the model names), `outreach` (discretionary customer acquisition — a
-  new conversation with the prospect `$context` authorized; requires that
-  prospect's own status to already be `qualified`, enforced here, not only
-  advisory), `set_objective`, `propose_opportunity`, `evaluate_opportunity`,
-  `research_market` (runs a real search via `CommercialResearchService`,
-  persisting every result as evidence), `create_product` (only from an
-  *approved* opportunity; a `digital` product's `content` is the model's
-  own real deliverable text, 200–20,000 characters, written to
-  `storage/products/{slug}.txt` by the executor itself — the path is always
-  derived from the slug server-side, never taken from the model's payload),
-  `discover_prospect` (requires a `research_evidence_id` naming evidence
-  already on file — never invented — establishing why contact is
-  appropriate), `qualify_prospect`, `update_product_price` (provisions a
+  one the model names), `set_objective`, `propose_opportunity`,
+  `evaluate_opportunity`, `research_market` (runs a real search via
+  `CommercialResearchService`, persisting every result as evidence),
+  `create_product` (only from an *approved* opportunity; a `digital`
+  product's `content` is the model's own real deliverable text, 200–20,000
+  characters, written to `storage/products/{slug}.txt` by the executor
+  itself — the path is always derived from the slug server-side, never
+  taken from the model's payload), `update_product_price` (provisions a
   real Stripe Product/Price via `StripeProductService` for a `digital`
   product), `publish_product`, `retire_product`. Any other `action_type`, or
   a payload that fails validation, is rejected before execution.
@@ -217,19 +214,18 @@ reasoning tier (`ModelTier`/`ModelRouter` — see below), not by name.
   `AnthropicProvider` split so no business logic names a specific search
   provider. `research_evidence` (migration 009) persists exactly what was
   found — query, provider, source URL, title, snippet — evidence only,
-  never a manufactured demand score; evaluation of what that evidence means
-  remains the model's own `evaluate_opportunity` judgment.
-- `ProspectRepository` / `prospects` table (migration 009) — customer
-  acquisition and qualification. `prospects.email` is unique **globally**,
-  not per product or objective, so acquisition history is coordinated
-  across products structurally: rediscovering an email already on file
-  resolves to the same prospect and never regresses its status
-  (`discovered → qualified → contacted`, or `disqualified`), and a
-  `contacted` prospect can never be targeted again from any task.
-  `nextQualifiedUncontacted()` is the deterministic selection
-  `AgentReasoningHandler` binds into `$context['prospect_id']` for
-  `outreach` — the model may propose outreach, but never choose who it
-  targets, the same structural rule Phase 4 already applied to `reply`.
+  never a manufactured demand score, and never a source of contacts;
+  evaluation of what that evidence means remains the model's own
+  `evaluate_opportunity` judgment.
+- `ProspectRepository` / `prospects` table (migration 009) — historical
+  record of a retired cold-contact pipeline (`discover_prospect`,
+  `qualify_prospect`, `outreach`), preserved per the owner's explicit
+  instruction but no longer reachable from any agent action: the agent has
+  no action that discovers, qualifies or contacts a prospect. Customer
+  acquisition now happens by a buyer finding a published product through
+  the public site, with no agent-initiated contact preceding it. The table
+  and `bin/console prospects:list [STATUS]` remain for inspecting that
+  history only.
 - Reasoning tiers (architectural reference: mind.elonn.com's own tier
   design, no runtime dependency on it) — `ModelTier` (`frontier`, `cheap`,
   `in_house`) and `ModelRouter` resolve an `AiProvider` per call. Each tier
@@ -295,24 +291,22 @@ reasoning tier (`ModelTier`/`ModelRouter` — see below), not by name.
   model can determine its own next action rather than being told one:
   every existing product business-wide (slug, status, type, price,
   whether it has a deliverable), recent research evidence for the
-  objective, the prospect pipeline's counts by status, the
-  discovered-but-unqualified prospects actually awaiting a decision
-  (`pending_qualification` — a bare count isn't actionable; `qualify_prospect`
-  needs a real `prospect_id`, exactly as `discover_prospect` needs a real
-  `research_evidence_id`), recent proposals, and `financial_performance`
-  (ledger totals, overall and by product). Manual CLI invocation alone was
-  judged insufficient for autonomous operation; this is what makes it
-  actually run unattended.
+  objective, recent proposals, and `financial_performance` (ledger totals,
+  overall and by product). Manual CLI invocation alone was judged
+  insufficient for autonomous operation; this is what makes it actually
+  run unattended.
 - Messages carry a `category` (migration 007): a reply to an existing
-  conversation is `fulfillment`; agent-initiated outreach is `discretionary`,
-  so suspension actually holds it. `SendOutboundMailHandler` revalidates
-  suppression unconditionally and suspension for discretionary mail
-  immediately before sending, not only at compose time.
+  conversation is `fulfillment`, the only kind of outbound correspondence
+  the agent can originate, so suspension actually holds any of it that is
+  discretionary. `SendOutboundMailHandler` revalidates suppression
+  unconditionally and suspension for discretionary mail immediately before
+  sending, not only at compose time.
 - `bin/console agent:act TASK_TYPE PROMPT ['{"json":"context"}']`,
   `agent:proposals`, `agent:uncertain`, `agent:reconcile ID COST_CENTS`,
   `agent:objective:set|list`, `agent:report` (a deterministic aggregation —
   owner reporting never itself costs an inference call), `research:run
-  QUERY [OBJECTIVE_ID]`, `prospects:list [STATUS]`, `model:diagnostic TIER
+  QUERY [OBJECTIVE_ID]`, `prospects:list [STATUS]` (historical records
+  only), `model:diagnostic TIER
   MAX_COST_CENTS PROMPT`, `administrative:record PROVIDER MODEL_OR_-
   COST_CENTS DESCRIPTION [PROMPT_TOKENS] [COMPLETION_TOKENS]`. `preflight`
   additionally checks that a non-zero AI budget has a usable frontier tier
@@ -327,11 +321,9 @@ and Stripe APIs — no network access and no real credential. Covers every
 action type, atomic reservation under
 real concurrency (two `agent:act` processes against a one-reservation
 budget), fractional-cent cost, fail-closed pricing, an uncertain-outcome
-reservation preserved then reconciled, a reply/outreach/qualify bound to
-its authorized target regardless of what the model proposes, cross-product
-acquisition dedup (a contacted prospect can never be re-targeted;
-rediscovery never regresses status), grounded research/discovery (rejected
-without real evidence on file), real Stripe product/price provisioning and
+reservation preserved then reconciled, a reply bound to
+its authorized target regardless of what the model proposes, grounded
+research (rejected without real evidence on file), real Stripe product/price provisioning and
 its duplicate-prevention/re-pricing behavior, the discretionary/fulfillment
 split with suspension and suppression revalidated at send time, and
 scheduled reasoning (including its cooldown) running with no CLI
@@ -413,12 +405,11 @@ test, not the fixture.
 In one continuous run: the agent proposes and (grounded in persisted
 research evidence) evaluates an opportunity, creates a `digital` product
 with its own generated deliverable content, provisions a real Stripe price
-for it, publishes it, discovers and qualifies a prospect from that same
-research evidence and contacts them through `outreach` — and only once
-that prospect has actually been contacted does a simulated buyer complete
-Checkout and get fulfilled through the real Phase 2 path (not the agent's
-own — a customer buying is not something the agent does on anyone's
-behalf). Financial results land in the ledger, and — using those real
+for it, and publishes it — and only once it is published and priced does
+a simulated buyer find it through the public site and complete Checkout
+and get fulfilled through the real Phase 2 path (not the agent's own — a
+customer buying is not something the agent does on anyone's behalf, and
+no agent-initiated contact precedes it). Financial results land in the ledger, and — using those real
 results — the agent retires the product and closes the objective.
 Suspension, the daily AI budget ceiling, and failure recovery (a replayed
 fulfillment, as a retried webhook would cause, never double-records
@@ -445,14 +436,18 @@ installation. Full deployment procedure in `docs/deployment.md`.
   evidence backed the decision. Rejecting an opportunity needs no evidence.
 - **Prospect authorization independent of model rationale.** `prospects`
   gained `opportunity_id`, `source_url`, `contact_invitation_signal`
-  columns (migration 010). `discover_prospect` now requires an
-  `opportunity_id` in the payload and independently verifies, in code, that
-  the opportunity is `approved` (permitted purpose), that the cited
-  evidence is `fetched` and belongs to the same objective (source), and
-  that the evidence's own retrieved content actually contains a literal
-  contact-invitation phrase (`AgentActionExecutor::CONTACT_INVITATION_PHRASES`)
-  — a fixed, auditable check against the real page, never the model's
-  rationale text, which stays purely advisory.
+  columns (migration 010). `discover_prospect` required an
+  `opportunity_id` in the payload and independently verified, in code, that
+  the opportunity was `approved` (permitted purpose), that the cited
+  evidence was `fetched` and belonged to the same objective (source), and
+  that the evidence's own retrieved content actually contained a literal
+  contact-invitation phrase — a fixed, auditable check against the real
+  page, never the model's rationale text, which stayed purely advisory.
+  `discover_prospect`, `qualify_prospect` and `outreach` were later
+  retired from the action set entirely, per a permanent operating
+  principle against unsolicited commercial contact of any kind: the
+  `prospects` table and these columns remain only as a historical record
+  of that pipeline.
 - **Stripe test mode enforced structurally.** `StripeGateway::client()` —
   the single construction point the Stripe SDK goes through for both
   Checkout and product/price provisioning — refuses any `STRIPE_SECRET_KEY`
@@ -531,10 +526,10 @@ installation. Full deployment procedure in `docs/deployment.md`.
   fails outright if it is ever set in real configuration.
 
 Tested by the expanded `composer test:agent` (evidence-gated opportunity
-approval, opportunity/evidence/invitation-gated prospect discovery, the
-research-budget reservation, the `research_enabled`/`publication_enabled`
-gates, and `StripeGateway`'s live/test-mode enforcement) and by
-`composer test:e2e`, both against the real `ljholiday` database.
+approval, the research-budget reservation, the
+`research_enabled`/`publication_enabled` gates, and `StripeGateway`'s
+live/test-mode enforcement) and by `composer test:e2e`, both against the
+real `ljholiday` database.
 
 ## Phase 8 — Admin dashboard (implemented)
 
@@ -700,10 +695,9 @@ trigger cannot be honestly exercised without destroying that history.
 ## Operating authority
 
 `operational_settings.suspended` is the global switch: `bin/console suspend`
-stops new discretionary task claims (including `agent.reason` and
-agent-initiated `outreach` mail) while fulfillment tasks — existing
-obligations, including a reply to someone who already reached out — keep
-running; `resume` lifts it. `ai_daily_budget_cents` paces the agent's AI
+stops new discretionary task claims (including `agent.reason`) while
+fulfillment tasks — existing obligations, including a reply to someone who
+already reached out — keep running; `resume` lifts it. `ai_daily_budget_cents` paces the agent's AI
 spend per day; `total_operating_capital_cents` ($100 by default) is the
 lifetime ceiling across AI cost and every LJHoliday-originated ledger
 expense together (Shelfpress's own reconciled history is excluded — see

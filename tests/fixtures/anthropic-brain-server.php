@@ -3,8 +3,8 @@
  * A loopback fixture standing in for the Anthropic Messages API, for the end-to-end acceptance
  * test (tests/e2e.php) only -- never used by tests/agent.php, which scripts each individual
  * response itself. This one computes its decision from the real request content: the same
- * context AgentReasoningHandler actually builds (existing products, research evidence, the
- * prospect pipeline, financial performance), applying one fixed, deterministic policy. It
+ * context AgentReasoningHandler actually builds (existing products, research evidence,
+ * financial performance), applying one fixed, deterministic policy. It
  * simulates a provider's responses, the same way the Stripe and search fixtures simulate
  * payment events and market conditions -- the business logic that connects one decision to the
  * next is the real AgentReasoningHandler/AgentService/AgentActionExecutor code, not this file;
@@ -26,12 +26,11 @@ $objective = $context['objective'] ?? ['id' => null, 'description' => 'the objec
 $opportunities = $context['open_opportunities'] ?? [];
 $products = $context['products'] ?? [];
 $evidence = $context['research_evidence'] ?? [];
-$pendingQualification = $context['pending_qualification'] ?? [];
 $financial = $context['financial_performance']['by_product'] ?? [];
 
 $slugFor = static fn (int $objectiveId): string => 'fixture-ebook-' . $objectiveId;
 
-$decide = static function () use ($objective, $opportunities, $products, $evidence, $pendingQualification, $financial, $context, $slugFor): array {
+$decide = static function () use ($objective, $opportunities, $products, $evidence, $financial, $slugFor): array {
     $objectiveId = $objective['id'];
 
     if ($opportunities === []) {
@@ -146,45 +145,9 @@ $decide = static function () use ($objective, $opportunities, $products, $eviden
             }
         }
 
-        if ($pendingQualification !== []) {
-            $toQualify = $pendingQualification[0];
-
-            return [
-                'action_type' => 'qualify_prospect',
-                'action_payload' => ['prospect_id' => $toQualify['id'], 'rationale' => 'Clear buying signal in the evidence already on file.'],
-                'rationale' => 'A discovered prospect is ready to be qualified.',
-            ];
-        }
-
-        if (($context['prospect_id'] ?? null) !== null) {
-            return [
-                'action_type' => 'outreach',
-                'action_payload' => ['subject' => 'A short guide you might like', 'body' => 'We just published something you might find useful.'],
-                'rationale' => 'A qualified prospect is ready to be contacted.',
-            ];
-        }
-
-        $approvedOpportunity = null;
-        foreach ($opportunities as $opportunity) {
-            if ($opportunity['status'] === 'approved') {
-                $approvedOpportunity = $opportunity;
-                break;
-            }
-        }
-
-        if ($fetchedEvidenceIds !== [] && $approvedOpportunity !== null) {
-            return [
-                'action_type' => 'discover_prospect',
-                'action_payload' => [
-                    'opportunity_id' => $approvedOpportunity['id'],
-                    'research_evidence_id' => $fetchedEvidenceIds[0],
-                    'email' => 'buyer-test-phase7@example.test',
-                    'channel' => 'email',
-                    'rationale' => 'This address matches the demand signal already on file.',
-                ],
-                'rationale' => 'The product is published; it is time to acquire a customer.',
-            ];
-        }
+        // Published and not yet sold: nothing left for the agent itself to do but wait --
+        // customer acquisition in the new model is a (simulated, here) customer discovering
+        // and buying the product through the public site, never an agent-initiated contact.
     }
 
     if ($ownProduct['status'] === 'retired') {

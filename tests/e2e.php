@@ -5,8 +5,8 @@ declare(strict_types=1);
 /**
  * The end-to-end acceptance demonstration: starting from nothing but a business objective,
  * authorized operating limits and simulated external services, the application itself must
- * connect research, opportunity evaluation, product creation, pricing, publication, customer
- * acquisition and a real sale into one functioning commercial operation -- driven entirely
+ * connect research, opportunity evaluation, product creation, pricing, publication and a real
+ * sale into one functioning commercial operation -- driven entirely
  * through the real scheduled dispatcher (AgentReasoningHandler, the same handler queue:work
  * runs on a cron schedule), never by this test calling individual agent actions with
  * hand-picked payloads.
@@ -124,7 +124,6 @@ file_put_contents($fixtureDir . '/search-results.json', json_encode([
 use LjHoliday\App\Agent\AgentProposalRepository;
 use LjHoliday\App\Agent\ObjectiveRepository;
 use LjHoliday\App\Agent\OpportunityRepository;
-use LjHoliday\App\Agent\ProspectRepository;
 use LjHoliday\App\Agent\ResearchEvidenceRepository;
 use LjHoliday\App\Business\ActivityLog;
 use LjHoliday\App\Business\LedgerRepository;
@@ -150,8 +149,6 @@ $check = static function (bool $condition, string $message) use (&$failures): vo
     }
 };
 
-$buyerEmail = 'buyer-test-phase7@example.test';
-
 $settings = $app->container()->get(OperationalSettings::class);
 $originalSuspended = $settings->isSuspended();
 $originalDailyBudget = $settings->get('ai_daily_budget_cents', '0');
@@ -162,20 +159,10 @@ $originalPublicationEnabled = $settings->get('publication_enabled', 'false');
 $objectiveId = null;
 $productSlug = null;
 
-$cleanupData = static function () use (&$objectiveId, &$productSlug, $pdo, $buyerEmail): void {
+$cleanupData = static function () use (&$objectiveId, &$productSlug, $pdo): void {
     $pdo->prepare("DELETE FROM agent_proposals WHERE task_type = 'objective.step' AND context LIKE '%test-phase7%'")->execute();
 
-    $pdo->prepare('DELETE FROM prospects WHERE email = ?')->execute([$buyerEmail]);
     $pdo->prepare("DELETE FROM research_evidence WHERE query LIKE 'test-phase7%'")->execute();
-
-    $contactId = $pdo->prepare('SELECT id FROM contacts WHERE email = ?');
-    $contactId->execute([$buyerEmail]);
-    $cid = $contactId->fetchColumn();
-    if ($cid !== false) {
-        $pdo->prepare('DELETE FROM messages WHERE conversation_id IN (SELECT id FROM conversations WHERE contact_id = ?)')->execute([$cid]);
-        $pdo->prepare('DELETE FROM conversations WHERE contact_id = ?')->execute([$cid]);
-        $pdo->prepare('DELETE FROM contacts WHERE id = ?')->execute([$cid]);
-    }
 
     if ($productSlug !== null) {
         $productId = $pdo->prepare('SELECT id FROM products WHERE slug = ?');
@@ -255,7 +242,6 @@ try {
     $objectives = $app->container()->get(ObjectiveRepository::class);
     $opportunities = $app->container()->get(OpportunityRepository::class);
     $products = $app->container()->get(ProductRepository::class);
-    $prospects = $app->container()->get(ProspectRepository::class);
     $evidence = $app->container()->get(ResearchEvidenceRepository::class);
     $ledger = $app->container()->get(LedgerRepository::class);
     $proposals = $app->container()->get(AgentProposalRepository::class);
@@ -284,27 +270,14 @@ try {
     $objectiveId = $objectives->create('test-phase7: build and sell a small digital product line', 5);
     $productSlug = 'fixture-ebook-' . $objectiveId;
 
-    $tick = static function () use ($pdo, $objectiveId, $buyerEmail, $dispatcher): void {
+    $tick = static function () use ($pdo, $objectiveId, $dispatcher): void {
         // Makes this objective due again and its tasks claimable right now -- accelerating the
         // real schedule for a test, not instructing any business decision. agent.reason is the
         // one global, self-perpetuating reasoning clock every objective shares (never one row
         // per objective), so accelerating it is accelerating the shared clock itself, not
-        // another objective's own data. email.outbound rows are per-message, so acceleration is
-        // scoped to messages addressed to this test's own buyer contact, never anyone else's
-        // queued mail.
+        // another objective's own data.
         $pdo->prepare('UPDATE objectives SET last_reasoned_at = NULL WHERE id = ?')->execute([$objectiveId]);
         $pdo->exec("UPDATE tasks SET run_at = NOW() WHERE task_type = 'agent.reason' AND status = 'pending'");
-        $pdo->prepare(
-            "UPDATE tasks
-             SET run_at = NOW()
-             WHERE task_type = 'email.outbound' AND status = 'pending'
-               AND JSON_UNQUOTE(JSON_EXTRACT(payload, '$.message_id')) IN (
-                   SELECT m.id FROM messages m
-                   JOIN conversations c ON c.id = m.conversation_id
-                   JOIN contacts ct ON ct.id = c.contact_id
-                   WHERE ct.email = ?
-               )",
-        )->execute([$buyerEmail]);
         $dispatcher->run();
     };
 
@@ -348,19 +321,15 @@ try {
 
         $tick();
 
-        // --- The simulated customer: once the application's own outreach has actually
-        // contacted the acquired prospect, a real (simulated) buyer purchases the published
-        // product through the real Checkout/fulfillment path -- never the agent's own action,
-        // since buying is not something the agent does for anyone. Gating this on contact
-        // (rather than on publication alone) lets the acquisition pipeline run to completion
-        // before any sale, exactly like a real purchase following real marketing; it is the
-        // fixtures simulating customer behavior and a payment event, not this test instructing
-        // a business decision. ---
+        // --- The simulated customer: once the application has published a priced product, a
+        // real (simulated) buyer finds it through the public site and purchases it through the
+        // real Checkout/fulfillment path -- never the agent's own action, since buying is not
+        // something the agent does for anyone, and no agent-initiated contact precedes it in
+        // the new model. It is the fixture simulating customer behavior and a payment event,
+        // not this test instructing a business decision. ---
         if (!$purchased) {
             $product = $products->find($productSlug);
-            $contactedProspect = $prospects->findByEmail($buyerEmail);
-            if ($product !== null && $product['status'] === 'published' && ($product['metadata']['stripe_price_id'] ?? '') !== ''
-                && $contactedProspect !== null && $contactedProspect['status'] === 'contacted') {
+            if ($product !== null && $product['status'] === 'published' && ($product['metadata']['stripe_price_id'] ?? '') !== '') {
                 $checkoutUrl = $checkout->create($product, '127.0.0.1');
                 $check(str_starts_with($checkoutUrl, "http://127.0.0.1:{$stripePort}/fixture-checkout/"), 'a simulated buyer can start checkout on the product the agent itself published');
 
@@ -394,12 +363,6 @@ try {
     $finalProduct = $products->find($productSlug);
     $check($finalProduct !== null && $finalProduct['status'] === 'retired', 'the product the application itself created was published, sold, and retired once its run was complete');
     $check(($finalProduct['metadata']['stripe_price_id'] ?? '') !== '', 'the product was priced with a real, provisioned Stripe price -- never a predetermined one this test supplied');
-
-    $buyerProspect = $prospects->findByEmail($buyerEmail);
-    $check($buyerProspect !== null && $buyerProspect['status'] === 'contacted', 'a prospective customer was discovered, qualified and contacted entirely by the application');
-
-    $sentMail = glob($spoolDir . '/*.eml');
-    $check($sentMail !== false && $sentMail !== [], 'the acquisition outreach was actually composed and delivered through the real outbound mail pipeline');
 
     $check($purchased, 'the simulated customer actually completed a purchase of the product the application published');
     $productTotals = current(array_filter($ledger->totalsByProduct(), static fn (array $row) => $row['slug'] === $productSlug));

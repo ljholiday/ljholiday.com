@@ -202,7 +202,6 @@ try {
         $activity,
         $ledger,
         $app->container()->get(\LjHoliday\App\Business\ProductRepository::class),
-        $app->container()->get(\LjHoliday\App\Agent\ProspectRepository::class),
         $app->container()->get(\LjHoliday\App\Agent\ResearchEvidenceRepository::class),
         $settings,
         $app->container()->get(\LjHoliday\App\Business\AdministrativeExpenseRepository::class),

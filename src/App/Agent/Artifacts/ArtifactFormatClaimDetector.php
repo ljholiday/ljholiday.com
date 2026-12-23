@@ -5,10 +5,8 @@ declare(strict_types=1);
 namespace LjHoliday\App\Agent\Artifacts;
 
 /**
- * A fixed, literal keyword check for what format a product's own text claims to be -- the same
- * bounded, no-judgment-call discipline AgentActionExecutor::CONTACT_INVITATION_PHRASES already
- * applies to "does this source invite contact". It is deliberately not a general claims-
- * understanding system: it only ever recognizes a claim for a format this registry actually has
+ * A fixed, literal keyword check for what format a product's own text claims to be. It is
+ * deliberately not a general claims-understanding system: it only ever recognizes a claim for a format this registry actually has
  * a generator for (by construction, every entry below maps to a real registered key), so it can
  * confirm a detected claim is honored, but it can never itself tell you an opportunity promises
  * something unbuildable -- that is what manufacturing_capabilities in the reasoning prompt, and

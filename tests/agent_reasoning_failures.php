@@ -18,7 +18,6 @@ use LjHoliday\App\Agent\AgentService;
 use LjHoliday\App\Agent\ModelRouter;
 use LjHoliday\App\Agent\ObjectiveRepository;
 use LjHoliday\App\Agent\OpportunityRepository;
-use LjHoliday\App\Agent\ProspectRepository;
 use LjHoliday\App\Agent\ResearchEvidenceRepository;
 use LjHoliday\App\Business\ActivityLog;
 use LjHoliday\App\Business\AdministrativeExpenseRepository;
@@ -160,7 +159,6 @@ try {
         $activity,
         $ledger,
         $app->container()->get(ProductRepository::class),
-        $app->container()->get(ProspectRepository::class),
         $app->container()->get(ResearchEvidenceRepository::class),
         $settings,
         $app->container()->get(AdministrativeExpenseRepository::class),

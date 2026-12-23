@@ -45,7 +45,7 @@ The web document root must be `public/`. Application routes live in `routes/web.
   - `src/App/Tasks/` — the persistent task queue and its dispatcher.
   - `src/App/Commerce/` — Stripe Checkout, order fulfillment and refund/dispute handling.
   - `src/App/Communications/` — the shared `sales@`/`support@`/`info@` mailbox: IMAP ingestion, outbound mail, conversation threading and suppression.
-  - `src/App/Agent/` — the AI provider interface, commercial research, the prospect/acquisition pipeline, proposal cost/usage ledger, and the closed set of actions a proposal may actually execute.
+  - `src/App/Agent/` — the AI provider interface, commercial research, proposal cost/usage ledger, and the closed set of actions a proposal may actually execute.
 - `config/config.php` is the only code that reads deployment environment values.
 - `templates/` contains server-rendered views.
 - `migrations/` holds numbered, checksummed SQL files applied by `bin/console migrate:up`.
@@ -131,8 +131,11 @@ resolved per message, not per connection.
 
 The model never executes anything directly. It proposes one action from a
 fixed, closed list; `AgentService` validates authorization before any of it
-runs, and binds a reply's, outreach's or qualify's target from the caller's
-own `$context` — the model drafts content, never picks who it goes to.
+runs, and binds a reply's target from the caller's own `$context` — the
+model drafts content, never picks who it goes to. There is no
+agent-initiated action that starts a new conversation of its own: email
+exists only to reply to one already underway (see "No unsolicited
+commercial contact" below).
 
 - `AgentService::act(taskType, prompt, context)` refuses to call the
   provider at all if the owner has suspended discretionary activity, if
@@ -150,17 +153,16 @@ own `$context` — the model drafts content, never picks who it goes to.
   preserved rather than settled: the proposal is left `status='uncertain'`
   with its worst-case cost intact until the owner reconciles it against the
   provider's real billing record (`agent:uncertain`, `agent:reconcile`).
-- The closed action set: `note`, `reply` and `outreach` (fulfillment and
-  discretionary correspondence respectively, through Phase 3's
-  `OutboundMessageService`), `set_objective`, `propose_opportunity`,
-  `evaluate_opportunity`, `research_market`, `create_product` (only from an
-  approved opportunity; a `digital` product's `content` is the real
-  deliverable text the model generates, written to
-  `storage/products/{slug}.txt`, not a path it supplies), `discover_prospect`
-  (only grounded in research evidence already on file),
-  `qualify_prospect`, `update_product_price`, `publish_product`,
-  `retire_product`. Anything else, or a payload that fails validation, is
-  recorded `rejected`, never run.
+- The closed action set: `note`, `reply` (fulfillment correspondence
+  through Phase 3's `OutboundMessageService`, bound to an authorized,
+  already-existing conversation only), `set_objective`,
+  `propose_opportunity`, `evaluate_opportunity`, `research_market`,
+  `create_product` (only from an approved opportunity; a `digital`
+  product's `content` is the real deliverable text the model generates,
+  written to `storage/products/{slug}.txt`, not a path it supplies),
+  `update_product_price`, `publish_product`, `retire_product`. Anything
+  else, or a payload that fails validation, is recorded `rejected`, never
+  run.
 - Reasoning runs on one of three independently configurable tiers —
   `frontier`, `cheap`, `in_house` (`ModelTier`/`ModelRouter`, architectural
   reference: mind.elonn.com's own tier design, no runtime dependency on
@@ -179,10 +181,9 @@ own `$context` — the model drafts content, never picks who it goes to.
   same pattern as `orders.reconcile`, that takes one bounded step on every
   active objective due — this, not manual CLI use, is what makes the agent
   actually run unattended. Its context carries every existing product,
-  recent research evidence, the prospect pipeline's counts and the
-  discovered-but-unqualified prospects actually awaiting a decision, and
-  financial performance overall and by product, so the model can determine
-  its own next action rather than being told one.
+  recent research evidence, and financial performance overall and by
+  product, so the model can determine its own next action rather than
+  being told one.
 - `bin/console agent:act TASK_TYPE PROMPT ['{"json":"context"}']`,
   `agent:proposals`, `agent:uncertain`, `agent:reconcile ID COST_CENTS`,
   `agent:objective:set|list`, `agent:report`.
@@ -250,19 +251,24 @@ own `$context` — the model drafts content, never picks who it goes to.
   (default 15) — a lockout that blocks the *correct* password too, not just
   wrong guesses. The table prunes its own rows older than 24 hours on every
   write; no separate scheduled task is needed for it.
-- The dashboard itself (`/admin`, `AdminDashboardController`) has five
-  sections: **Financials** (revenue, expenses, net profit, remaining
+- The dashboard itself (`AdminDashboardController`) is five pages sharing one
+  header (`templates/admin/_header.php`: operating-status badge, last/next
+  reasoning cycle, suspend/resume), not one scrolling page: **Financials**
+  (`/admin`, `/admin/financials` — revenue, expenses, net profit, remaining
   operating capital, administrative expense totals, per-product totals,
   recent ledger entries, Stripe's own balance where checkout is enabled),
-  **Activity** (objectives, opportunities, recent decisions/actions,
-  recent research evidence, the general activity log), **Commerce**
-  (products, prospects, paid orders, refunds, recent correspondence),
-  **Infrastructure** (system load, memory, disk, queue health, provider
-  configuration/reachability), and **Controls** (suspend/resume, AI daily
-  budget, total operating capital, objective create/update —
-  `AdminControlsController`, the one place the dashboard changes anything
-  rather than only showing it, with every action recorded in the same
-  `ActivityLog` `bin/console suspend`/`resume` already write to).
+  **Activity** (`/admin/activity` — objectives, opportunities, recent
+  decisions/actions, recent research evidence, the general activity log),
+  **Commerce** (`/admin/commerce` — products, prospects, paid orders,
+  refunds, recent correspondence), **Infrastructure**
+  (`/admin/infrastructure` — system load, memory, disk, queue health,
+  provider configuration/reachability), and **Controls**
+  (`/admin/controls` — suspend/resume, AI daily budget, total operating
+  capital, objective create/update — `AdminControlsController`, the one
+  place the dashboard changes anything rather than only showing it, with
+  every action recorded in the same `ActivityLog` `bin/console
+  suspend`/`resume` already write to, and redirecting back to whichever
+  page the request came from via a server-whitelisted `redirect_to` field).
 - `composer test:admin-auth` and `composer test:admin-dashboard` drive a
   real local HTTP server running the actual application (the only suites
   that do, since PHP's native session and cookie handling only behaves
@@ -324,6 +330,14 @@ own `$context` — the model drafts content, never picks who it goes to.
 
 ## Commercial research and customer acquisition
 
+No unsolicited commercial contact, regardless of channel: the agent has no
+action that starts a conversation of its own. A customer finds a published
+product through the public site; email exists only to reply to a
+conversation already underway (customer service, requested proposals,
+transactional correspondence), never to open one. Historical records from
+a retired cold-contact pipeline remain on file (`ProspectRepository`,
+`prospects:list [STATUS]`) but the agent can no longer create new ones.
+
 - `SearchProvider` is a provider-independent interface; `BraveSearchProvider`
   is the one concrete implementation (configurable `SEARCH_API_KEY` /
   `SEARCH_API_BASE`), mirroring the `AiProvider`/`AnthropicProvider` pattern
@@ -331,28 +345,16 @@ own `$context` — the model drafts content, never picks who it goes to.
   runs a real search, then actually retrieves each result's own source page
   (`PageContentFetcher`) and persists both as `research_evidence` (query,
   provider, source URL, title, snippet, `retrieval_status`,
-  `retrieved_excerpt`) — evidence only, never a manufactured demand score.
-  It refuses to run at all unless `research_enabled` is true, and reserves
-  `SEARCH_COST_CENTS_PER_QUERY` against the same operating budget AI
-  inference draws from, before the search provider is ever called — for
-  both the agent's own `research_market` action and the owner's manual
-  `research:run`.
+  `retrieved_excerpt`) — evidence only, never a manufactured demand score,
+  and never a source of contacts. It refuses to run at all unless
+  `research_enabled` is true, and reserves `SEARCH_COST_CENTS_PER_QUERY`
+  against the same operating budget AI inference draws from, before the
+  search provider is ever called — for both the agent's own
+  `research_market` action and the owner's manual `research:run`.
 - `evaluate_opportunity`'s approval path requires a non-empty `evidence_ids`
   payload naming evidence that actually exists, was actually retrieved, and
   belongs to the same objective — `opportunities.evidence_ids` records
   exactly which evidence backed the decision.
-- `ProspectRepository` holds one row per email **globally** (`prospects.email`
-  is unique across the whole business, not per product), so acquisition
-  history is coordinated across products structurally: rediscovering an
-  email already on file resolves to the same prospect and never regresses
-  its status, and a contacted prospect can never be targeted again.
-  `discover_prospect` requires an `opportunity_id` and independently
-  verifies, in code — never trusting the model's stated rationale — that
-  the opportunity is approved, that the cited evidence is retrieved and
-  belongs to the same objective, and that the evidence's own retrieved
-  content actually contains a literal contact-invitation phrase.
-  `outreach` runs only once a prospect's own status is already `qualified`
-  — enforced in `AgentActionExecutor`, not merely advisory.
 - `bin/console research:run QUERY [OBJECTIVE_ID]`, `prospects:list [STATUS]`.
 
 ## Real product generation and Stripe provisioning
@@ -415,9 +417,10 @@ fixtures simulate market conditions and payment events.
 
 Within one run, the application connects: opportunity proposal and
 evaluation grounded in persisted research evidence, product creation,
-Stripe pricing, publication, prospect discovery/qualification/outreach, a
-simulated customer purchasing only once actually contacted, fulfillment,
-financial results, and retiring the product once sold — while suspension
+Stripe pricing, publication, a simulated customer finding the published
+product through the public site and purchasing it with no agent-initiated
+contact, fulfillment, financial results, and retiring the product once
+sold — while suspension
 and the daily AI budget ceiling are shown to actually halt progress
 mid-cycle (not only in isolation), and a replayed fulfillment never
 double-records revenue.

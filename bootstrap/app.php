@@ -17,7 +17,6 @@ use LjHoliday\App\Agent\ModelTier;
 use LjHoliday\App\Agent\ObjectiveRepository;
 use LjHoliday\App\Agent\OpportunityRepository;
 use LjHoliday\App\Agent\PageContentFetcher;
-use LjHoliday\App\Agent\ProspectRepository;
 use LjHoliday\App\Agent\ResearchEvidenceRepository;
 use LjHoliday\App\Agent\SearchProvider;
 use LjHoliday\App\Business\ActivityLog;
@@ -117,7 +116,6 @@ $app->container()->bind(AgentActionExecutor::class, static function (Container $
         $c->get(ObjectiveRepository::class),
         $c->get(OpportunityRepository::class),
         $c->get(ProductRepository::class),
-        $c->get(ProspectRepository::class),
         $c->get(ResearchEvidenceRepository::class),
         $c->get(CommercialResearchService::class),
         $c->get(StripeProductService::class),
@@ -176,7 +174,6 @@ $app->container()->bind(AgentReasoningHandler::class, static function (Container
         $c->get(ActivityLog::class),
         $c->get(LedgerRepository::class),
         $c->get(ProductRepository::class),
-        $c->get(ProspectRepository::class),
         $c->get(ResearchEvidenceRepository::class),
         $c->get(OperationalSettings::class),
         $c->get(AdministrativeExpenseRepository::class),

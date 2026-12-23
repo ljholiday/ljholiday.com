@@ -11,11 +11,11 @@ declare(strict_types=1);
  * this suite can never erase real activity history, a real budget setting or real suspension
  * state.
  *
- * Covers: the fixed action set (note, reply, outreach, objective/opportunity/product actions),
- * atomic budget reservation under concurrency, fractional-cent cost accounting, fail-closed
- * provider pricing, a reply/outreach bound to its authorized recipient regardless of what the
- * model proposes, the discretionary/fulfillment correspondence split with suspension and
- * suppression revalidated at send time, and the scheduled (not just CLI-driven) reasoning task.
+ * Covers: the fixed action set (note, reply, objective/opportunity/product actions), atomic
+ * budget reservation under concurrency, fractional-cent cost accounting, fail-closed provider
+ * pricing, a reply bound to its authorized recipient regardless of what the model proposes, the
+ * discretionary/fulfillment correspondence split with suspension and suppression revalidated at
+ * send time, and the scheduled (not just CLI-driven) reasoning task.
  */
 
 $fixtureDir = sys_get_temp_dir() . '/ljholiday-agent-test-' . bin2hex(random_bytes(8));
@@ -94,8 +94,8 @@ $_ENV['AI_API_BASE'] = "http://127.0.0.1:{$port}";
 $_ENV['AI_MODEL'] = 'claude-test-fixture';
 $_ENV['AI_INPUT_PRICE_CENTS_PER_1K'] = '1';
 $_ENV['AI_OUTPUT_PRICE_CENTS_PER_1K'] = '2';
-// A "reply"/"outreach" action composes through OutboundMessageService; sending itself is
-// exercised separately below via a local spool fixture, so delivery is real but never leaves the box.
+// A "reply" action composes through OutboundMessageService; sending itself is exercised
+// separately below via a local spool fixture, so delivery is real but never leaves the box.
 $_ENV['OUTBOUND_MAIL_ENABLED'] = 'true';
 $_ENV['MAIL_SPOOL'] = $spoolDir;
 $_ENV['SEARCH_API_KEY'] = 'brave-fixture-token';
@@ -119,7 +119,6 @@ use LjHoliday\App\Agent\ModelTier;
 use LjHoliday\App\Agent\ObjectiveRepository;
 use LjHoliday\App\Agent\OpportunityRepository;
 use LjHoliday\App\Agent\PageContentFetcher;
-use LjHoliday\App\Agent\ProspectRepository;
 use LjHoliday\App\Agent\ResearchEvidenceRepository;
 use LjHoliday\App\Agent\SearchProvider;
 use LjHoliday\App\Business\ActivityLog;
@@ -192,9 +191,8 @@ $cleanupData = static function () use ($pdo, $taskType, $respondentEmail, $other
     $pdo->prepare("DELETE FROM activity_log WHERE category = 'agent' AND summary IN (?, ?, ?)")->execute([
         'Nothing needs a response yet.', 'Should never run.', 'Scheduled step.',
     ]);
-    // prospects reference research_evidence, which can reference objectives -- both must be
-    // gone before objectives (and the opportunities/product cleanup below) runs.
-    $pdo->prepare("DELETE FROM prospects WHERE email LIKE '%test-phase4%'")->execute();
+    // research_evidence can reference objectives -- it must be gone before objectives (and the
+    // opportunities/product cleanup below) runs.
     $pdo->prepare("DELETE FROM research_evidence WHERE query LIKE 'test-phase4%'")->execute();
 
     $pdo->prepare("DELETE FROM opportunities WHERE description LIKE 'test-phase4-objective%' OR objective_id IN (SELECT id FROM objectives WHERE description LIKE 'test-phase4-objective%')")->execute();
@@ -383,61 +381,32 @@ try {
     $result = $agent->act($taskType, 'Draft a reply.', []);
     $check($result['status'] === 'rejected', 'a reply with no authorized conversation_id in context is rejected even if the model supplies one');
 
-    // --- 9. Outreach is bound to its authorized recipient too, and is discretionary not fulfillment ---
+    // --- 9. Suspension held before claim already stops a discretionary send; revalidate at send time as a backstop ---
+    // Discretionary correspondence composed directly, not through the agent -- the agent has
+    // no action that starts an unsolicited conversation of its own; this fixture only needs a
+    // real queued discretionary message to exercise SendOutboundMailHandler's own revalidation.
     $evidence = $app->container()->get(ResearchEvidenceRepository::class);
-    $prospects = $app->container()->get(ProspectRepository::class);
-    $leadOpportunityId = $opportunities->propose(null, 'test-phase4-objective lead opportunity for prospect tests');
-    $opportunities->evaluate($leadOpportunityId, 80, 'test setup approval', 'approved');
-    $evidenceId = $evidence->record(null, 'test-phase4 lead source', 'manual-test', 'https://example.test/lead', 'A lead', 'Looks interested.');
-    $evidence->recordRetrieval($evidenceId, 'fetched', 'We are always looking for new customers -- please contact us to get started.');
-    $leadProspectId = $prospects->discover($leadEmail, 'email', $evidenceId, 'Found via test evidence.', $leadOpportunityId, 'https://example.test/lead', 'contact us');
-    $prospects->qualify($leadProspectId, 'Qualified for the test.');
-
-    $respond($anthropicResponse([
-        'action_type' => 'outreach',
-        // The model tries to name its own recipient; it must be ignored in favor of context.
-        'action_payload' => ['to_email' => $otherEmail, 'subject' => 'A product you might like', 'body' => 'Thought you would want to know.'],
-        'rationale' => 'Prospecting a lead.',
-    ]));
-    $result = $agent->act($taskType, 'Reach out to this lead.', ['identity' => 'sales', 'prospect_id' => $leadProspectId]);
-    $check($result['status'] === 'executed', 'an outreach action is executed');
-    $leadContact = $contacts->findOrCreate($leadEmail);
-    $outreachMessage = $pdo->prepare("SELECT m.* FROM messages m JOIN conversations c ON c.id = m.conversation_id WHERE c.contact_id = ? AND m.direction = 'outbound'");
-    $outreachMessage->execute([$leadContact['id']]);
-    $outreachRow = $outreachMessage->fetch();
-    $check($outreachRow !== false && $outreachRow['category'] === 'discretionary', 'agent-initiated outreach is discretionary correspondence, so suspension can hold it');
-    $check($prospects->find($leadProspectId)['status'] === 'contacted', 'a successful outreach marks the prospect contacted');
-
-    // --- 9b. Finding: acquisition history is coordinated across products -- a contacted prospect can never be targeted again ---
-    $respond($anthropicResponse(['action_type' => 'outreach', 'action_payload' => ['subject' => 'Again', 'body' => 'Second attempt.'], 'rationale' => 'n/a']));
-    $result = $agent->act($taskType, 'Reach out to this lead again.', ['identity' => 'sales', 'prospect_id' => $leadProspectId]);
-    $check($result['status'] === 'rejected', 'a prospect already contacted can never be contacted again, from any task');
-
-    // --- 9c. Re-discovering an email already on file never regresses its status (cross-product dedup) ---
-    $rediscoveredId = $prospects->discover($leadEmail, 'email', $evidenceId, 'A different product rediscovers the same address.', $leadOpportunityId, 'https://example.test/lead', 'contact us');
-    $check($rediscoveredId === $leadProspectId, 'rediscovering an email already on file resolves to the same prospect, never a duplicate');
-    $check($prospects->find($leadProspectId)['status'] === 'contacted', 'rediscovery never regresses a prospect already contacted');
-
-    // --- 10. Suspension held before claim already stops a discretionary send; revalidate at send time as a backstop ---
+    $outbound = $app->container()->get(OutboundMessageService::class);
+    $discretionaryMessageId = $outbound->compose('sales', $leadEmail, 'A note', 'Test fixture body.', category: 'discretionary');
     $messages = $app->container()->get(MessageRepository::class);
     $sendHandler = $app->container()->get(SendOutboundMailHandler::class);
     $settings->suspend();
     $heldForSuspension = false;
     try {
-        $sendHandler->handle(['message_id' => (int) $outreachRow['id']]);
+        $sendHandler->handle(['message_id' => $discretionaryMessageId]);
     } catch (RuntimeException) {
         $heldForSuspension = true;
     }
     $settings->resume();
     $check($heldForSuspension, 'sending a discretionary message while suspended is revalidated and held at send time');
-    $stillQueued = $messages->find((int) $outreachRow['id']);
+    $stillQueued = $messages->find($discretionaryMessageId);
     $check($stillQueued['status'] === 'queued', 'a message held for suspension is left queued for retry, not marked failed');
 
     // --- 11. Finding: suppression is revalidated immediately before sending, not only at compose time ---
     $suppressions = $app->container()->get(SuppressionRepository::class);
     $suppressions->suppress($leadEmail, 'test-phase4 unsubscribed after the message was already queued');
-    $sendHandler->handle(['message_id' => (int) $outreachRow['id']]);
-    $skipped = $messages->find((int) $outreachRow['id']);
+    $sendHandler->handle(['message_id' => $discretionaryMessageId]);
+    $skipped = $messages->find($discretionaryMessageId);
     $check($skipped['status'] === 'failed', 'a recipient suppressed after composing is never sent, even though compose-time allowed it');
     $suppressions->remove($leadEmail);
 
@@ -591,7 +560,6 @@ try {
             $objectives,
             $opportunities,
             $products,
-            $prospects,
             $evidence,
             new CommercialResearchService(
                 $app->container()->get(SearchProvider::class),
@@ -618,62 +586,6 @@ try {
     $result = $researchCostAgent->act($taskType, 'Research this objective.', []);
     $check($result['status'] === 'rejected', 'a research query whose real configured cost would exceed the remaining daily budget is refused before it runs');
     $settings->set('ai_daily_budget_cents', '100000');
-
-    // --- 19. A prospect's authorization is checked in code, independent of the model's rationale ---
-    $researchOpportunityId = $opportunities->propose($researchObjectiveId, 'test-phase4-objective research-backed opportunity');
-    $opportunities->evaluate($researchOpportunityId, 85, 'Grounded in two fetched demand signals.', 'approved', [(int) $researchRows[0]['id'], (int) $researchRows[1]['id']]);
-
-    $respond($anthropicResponse([
-        'action_type' => 'discover_prospect',
-        'action_payload' => ['opportunity_id' => $researchOpportunityId, 'research_evidence_id' => 999999999, 'email' => 'nobody@test-phase4.example', 'channel' => 'email', 'rationale' => 'n/a'],
-        'rationale' => 'n/a',
-    ]));
-    $result = $agent->act($taskType, 'Discover a prospect.', []);
-    $check($result['status'] === 'rejected', 'discovering a prospect against evidence that does not exist is rejected');
-
-    // --- 19b. Finding: discovery is refused when the opportunity is not approved, regardless of a convincing rationale ---
-    $unapprovedOpportunityId = $opportunities->propose($researchObjectiveId, 'test-phase4-objective not yet approved');
-    $respond($anthropicResponse([
-        'action_type' => 'discover_prospect',
-        'action_payload' => ['opportunity_id' => $unapprovedOpportunityId, 'research_evidence_id' => $researchRows[0]['id'], 'email' => 'unauthorized@test-phase4.example', 'channel' => 'email', 'rationale' => 'This is definitely appropriate, trust me.'],
-        'rationale' => 'n/a',
-    ]));
-    $result = $agent->act($taskType, 'Discover a prospect.', []);
-    $check($result['status'] === 'rejected', 'discovery is refused against an unapproved opportunity no matter what the rationale claims');
-
-    // --- 19c. Finding: discovery is refused when the source's own retrieved content never actually invites contact, regardless of rationale ---
-    $noInvitationEvidenceId = $evidence->record($researchObjectiveId, 'test-phase4 bland source', 'brave', "http://127.0.0.1:{$searchPort}/no-invitation", 'A bland page', 'Nothing in particular.');
-    $evidence->recordRetrieval($noInvitationEvidenceId, 'fetched', 'Just a plain article page, nothing addressed to a reader in particular.');
-    $respond($anthropicResponse([
-        'action_type' => 'discover_prospect',
-        'action_payload' => ['opportunity_id' => $researchOpportunityId, 'research_evidence_id' => $noInvitationEvidenceId, 'email' => 'unauthorized2@test-phase4.example', 'channel' => 'email', 'rationale' => 'Absolutely establishes why contact is appropriate.'],
-        'rationale' => 'n/a',
-    ]));
-    $result = $agent->act($taskType, 'Discover a prospect.', []);
-    $check($result['status'] === 'rejected', 'discovery is refused when the evidence\'s own retrieved content contains no actual invitation to contact, regardless of the stated rationale');
-
-    $respond($anthropicResponse([
-        'action_type' => 'discover_prospect',
-        'action_payload' => ['opportunity_id' => $researchOpportunityId, 'research_evidence_id' => $researchRows[0]['id'], 'email' => 'discovered@test-phase4.example', 'channel' => 'email', 'rationale' => 'Asked about this directly in the evidence.'],
-        'rationale' => 'n/a',
-    ]));
-    $result = $agent->act($taskType, 'Discover a prospect.', []);
-    $check($result['status'] === 'executed', 'discover_prospect grounded in real, fetched, actually-inviting evidence and an approved opportunity is executed');
-    $discoveredProspect = $prospects->findByEmail('discovered@test-phase4.example');
-    $check($discoveredProspect !== null && $discoveredProspect['status'] === 'discovered', 'a newly discovered prospect starts in discovered status, not pre-qualified');
-    $check($discoveredProspect['opportunity_id'] === $researchOpportunityId, 'the authorization record on the prospect names the permitted purpose, independent of the rationale text');
-    $check($discoveredProspect['source_url'] === $researchRows[0]['source_url'], 'the authorization record names the real source, copied from the evidence, not retyped');
-    $check(in_array($discoveredProspect['contact_invitation_signal'], ['looking for', 'contact us'], true), 'the authorization record names the actual phrase that justified contact');
-
-    // --- 20. A prospect cannot be qualified until it has actually been discovered first ---
-    $respond($anthropicResponse(['action_type' => 'qualify_prospect', 'action_payload' => ['prospect_id' => 999999999, 'rationale' => 'n/a'], 'rationale' => 'n/a']));
-    $result = $agent->act($taskType, 'Qualify a prospect.', []);
-    $check($result['status'] === 'rejected', 'qualifying a prospect that does not exist is rejected');
-
-    $respond($anthropicResponse(['action_type' => 'qualify_prospect', 'action_payload' => ['prospect_id' => (int) $discoveredProspect['id'], 'rationale' => 'Clear buying signal in the evidence.'], 'rationale' => 'n/a']));
-    $result = $agent->act($taskType, 'Qualify a prospect.', []);
-    $check($result['status'] === 'executed', 'qualify_prospect on a discovered prospect is executed');
-    $check($prospects->find((int) $discoveredProspect['id'])['status'] === 'qualified', 'the prospect is now qualified for outreach');
 
     // --- 21. Product development: create_product generates and stores the real deliverable, not a placeholder path ---
     $tooShort = str_repeat('x', 10);

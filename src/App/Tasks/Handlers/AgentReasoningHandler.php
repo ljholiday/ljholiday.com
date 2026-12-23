@@ -11,7 +11,6 @@ use LjHoliday\App\Agent\Artifacts\ArtifactGeneratorRegistry;
 use LjHoliday\App\Agent\Artifacts\ArtifactGeneratorSpec;
 use LjHoliday\App\Agent\ObjectiveRepository;
 use LjHoliday\App\Agent\OpportunityRepository;
-use LjHoliday\App\Agent\ProspectRepository;
 use LjHoliday\App\Agent\ResearchEvidenceRepository;
 use LjHoliday\App\Business\ActivityLog;
 use LjHoliday\App\Business\AdministrativeExpenseRepository;
@@ -76,7 +75,6 @@ final class AgentReasoningHandler implements TaskHandler
         private readonly ActivityLog $activity,
         private readonly LedgerRepository $ledger,
         private readonly ProductRepository $products,
-        private readonly ProspectRepository $prospects,
         private readonly ResearchEvidenceRepository $evidence,
         private readonly OperationalSettings $settings,
         private readonly AdministrativeExpenseRepository $administrativeExpenses,
@@ -395,21 +393,6 @@ final class AgentReasoningHandler implements TaskHandler
                 ],
                 $this->evidence->recentForObjective($objectiveId, 10),
             ),
-            // The acquisition pipeline, by status, so the model can see what is already
-            // discovered/qualified/contacted without having to rediscover it.
-            'prospects' => [
-                'discovered' => count($this->prospects->all('discovered')),
-                'qualified' => count($this->prospects->all('qualified')),
-                'contacted' => count($this->prospects->all('contacted')),
-                'disqualified' => count($this->prospects->all('disqualified')),
-            ],
-            // Discovered prospects actually awaiting qualification, by id -- a count alone
-            // cannot be acted on; qualify_prospect needs to name a real prospect_id, exactly
-            // like discover_prospect needs a real research_evidence_id.
-            'pending_qualification' => array_map(
-                static fn (array $p): array => ['id' => (int) $p['id'], 'email' => $p['email'], 'rationale' => $p['rationale']],
-                array_slice($this->prospects->all('discovered'), 0, 5),
-            ),
             // This objective's own recent proposal history, not the business's global one: a
             // rejection or failure's real reason and the exact payload that drew it, so the
             // model can see precisely what it must address rather than repeat -- the only
@@ -458,21 +441,10 @@ final class AgentReasoningHandler implements TaskHandler
             ),
         ];
 
-        // The next qualified, never-contacted prospect, if one exists: a deterministic
-        // selection made here in code, not left to the model, exactly like 'reply''s
-        // conversation_id -- the model may choose the outreach action, but never who it goes
-        // to. Present only when one is actually available, so outreach is simply not an
-        // authorized option otherwise.
-        $nextProspect = $this->prospects->nextQualifiedUncontacted();
-        if ($nextProspect !== null) {
-            $context['identity'] = 'sales';
-            $context['prospect_id'] = (int) $nextProspect['id'];
-        }
-
         $prompt = 'Take the single next bounded action that advances this business objective, '
             . 'using the full context given -- every existing product and its pricing, research '
-            . 'already on file, the acquisition pipeline, recent proposals and real financial '
-            . 'performance -- to decide for yourself what that action is. Before proposing or '
+            . 'already on file, recent proposals and real financial performance -- to decide for '
+            . 'yourself what that action is. Before proposing or '
             . 'approving an opportunity whose value depends on a specific deliverable format '
             . '(a spreadsheet, a particular file type), confirm that format_key actually appears '
             . 'in manufacturing_capabilities and that the opportunity fits within its '
@@ -495,15 +467,10 @@ final class AgentReasoningHandler implements TaskHandler
             . 'retrying the same or a similar action -- do not repeat an action_payload that was '
             . 'already refused for a reason you have not corrected. Price a draft product once it has a '
             . 'deliverable; publish a priced product only while activation.publication_enabled '
-            . 'is true. To acquire a customer, first research_market (only while '
-            . 'activation.research_enabled is true) for where real prospects for this product '
-            . 'can be found, then discover_prospect naming the opportunity_id it is for and the '
-            . 'research_evidence_id establishing why contact is appropriate -- that evidence '
-            . 'must already be fetched and its own retrieved content must actually invite '
-            . 'contact (something like "contact us" or "looking for"), or discovery is refused '
-            . 'regardless of what you write as rationale -- then qualify_prospect; outreach is '
-            . 'only ever authorized to the one qualified prospect this context names, if any. '
-            . 'Use financial_performance to judge whether anything already published is '
+            . 'is true. There is no agent-initiated outreach of any kind -- once published, a '
+            . 'product is discoverable and purchasable directly through the public site; '
+            . 'research_market is for understanding real demand, never for identifying people or '
+            . 'businesses to contact. Use financial_performance to judge whether anything already published is '
             . 'working, and retire a poorly performing product, adjusting strategy with '
             . 'set_objective. If the objective is finished or cannot proceed, set_objective '
             . 'with status completed or blocked. Otherwise record a note explaining what you '
