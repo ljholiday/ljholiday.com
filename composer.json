@@ -32,6 +32,7 @@
         "test:shelfpress": "php tests/shelfpress.php",
         "test:stripe-verify": "php tests/stripe_verify.php",
         "test:artifact-generation": "php tests/artifact_generation.php",
+        "test:reasoning-architecture": "php tests/reasoning_architecture.php",
         "test:e2e": "php tests/e2e.php"
     },
     "config": {

@@ -14,6 +14,10 @@ if (is_file($delayFile)) {
     usleep((int) file_get_contents($delayFile) * 1000);
 }
 
+// The real request body this call actually sent, for a test that needs to confirm what the
+// provider was told -- never read by the fixture itself, only recorded for a test to inspect.
+file_put_contents($fixtureDir . '/request.json', (string) file_get_contents('php://input'));
+
 $statusFile = $fixtureDir . '/status.txt';
 http_response_code(is_file($statusFile) ? (int) file_get_contents($statusFile) : 200);
 
