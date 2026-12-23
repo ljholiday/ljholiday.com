@@ -7,7 +7,6 @@
 !/storage/logs/.gitkeep
 /storage/products/*
 !/storage/products/.gitkeep
-private/
 public/favicon.ico
 public/robots.txt
 
