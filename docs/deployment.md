@@ -27,6 +27,7 @@ external-activity control off:
 | `MAIL_IDENTITY_*` | `*@ljholiday.com` | confirm these match the real mailbox's accepted addresses |
 | `IMAP_*` | blank | the real mailbox's IMAP credentials, once provisioned |
 | `MODEL_FRONTIER_NAME` / `MODEL_FRONTIER_*_PRICE_PER_MILLION` | blank/0 | the frontier tier's real model name and its actual per-million-token pricing, once provisioned (legacy `AI_MODEL`/`AI_*_PRICE_CENTS_PER_1K` still work if already set) |
+| `MODEL_TIMEOUT_SECONDS` | `180` | raise further if a reasoning-capable model at `MODEL_OUTPUT_TOKENS` still times out; a request that is still running server-side when the client gives up produces a real, billable `uncertain` proposal with no usable result (see "Cron configuration" below) |
 | `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` / `OLLAMA_URL` | blank/blank/`http://127.0.0.1:11434` | whichever provider credential(s) the enabled tiers' `MODEL_*_PROVIDER` values actually need, once provisioned |
 | `SEARCH_API_KEY` / `SEARCH_COST_CENTS_PER_QUERY` | blank/0 | the real search provider credential and its actual per-query cost under the configured plan |
 | `PAGE_FETCHER_ALLOW_PRIVATE_HOSTS` | `false` | **never** set this in real configuration — it exists only for `tests/agent.php`/`tests/e2e.php`'s own loopback fixture and disables `PageContentFetcher`'s SSRF protection entirely; `preflight` fails outright if it is ever true |
@@ -186,6 +187,16 @@ itself harmless while the business stays suspended and every activation
 control is off (Section 6) — a scheduled `agent.reason` tick simply finds
 nothing authorized to do and records a `note`; it is the owner's later,
 explicit activation decisions that make it do anything externally visible.
+
+A single `queue:work` invocation has no wall-clock limit of its own (no
+`set_time_limit()`, no cron `timeout` wrapper, no PHP CLI
+`max_execution_time` override) and the dispatcher's `GET_LOCK(..., 0)`
+takes no wait at all — a second cron firing while the first is still
+running sees the lock held and returns immediately as a no-op, never
+blocking or piling up concurrent work. This is why raising
+`MODEL_TIMEOUT_SECONDS` well above the 15-minute cron interval (see
+Section 1) is safe: a slow provider call just makes the *next* overlapping
+tick a fast no-op, not a pileup or a race.
 Enable the cron job as part of initial deployment, not after activation.
 
 ## 6. Verification of initial suspended state

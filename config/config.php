@@ -85,7 +85,7 @@ return [
     // MODEL_FRONTIER_* keys are unset, so an existing deployment's configuration keeps
     // working unchanged.
     'model' => [
-        'timeout_seconds' => (int) $env('MODEL_TIMEOUT_SECONDS', '30'),
+        'timeout_seconds' => (int) $env('MODEL_TIMEOUT_SECONDS', '180'),
         'output_tokens' => (int) $env('MODEL_OUTPUT_TOKENS', $env('AI_MAX_TOKENS', '8192')),
         'anthropic' => [
             'api_key' => $env('ANTHROPIC_API_KEY', $env('AI_API_KEY', '')),
