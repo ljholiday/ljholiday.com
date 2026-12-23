@@ -738,6 +738,20 @@ listening/commercial research (the next two recommended phases), and any
 persistent record of communities, their participation rules, or which
 public contributions actually attracted a visitor or a customer.
 
+**Commercial ownership is the agent's, not ours.** The owner provides
+infrastructure, authority, capital and constraints; the agent owns
+commercial execution and quality. `AgentReasoningHandler`'s own reasoning
+prompt now states this explicitly: publishing a product is an action,
+successfully presenting and selling it is the objective, and the agent is
+expected to inspect its own public-facing work as a prospective customer
+would, correct deficiencies with the capabilities it has, and report —
+via `note` — any capability that prevents a satisfactory result, rather
+than treat successful execution of an action as itself a satisfactory
+outcome. Whether the agent's current capabilities (manufacturing formats,
+`research_market`'s search-driven evidence, no general page-fetch or
+visual-inspection tool of its own) are actually sufficient to fulfill
+this responsibility is an open question, not yet resolved either way.
+
 ## Operating authority
 
 `operational_settings.suspended` is the global switch: `bin/console suspend`
