@@ -692,6 +692,52 @@ the real row count, never forced true: this shared development database
 already has real revenue history from other suites, and the "first sale"
 trigger cannot be honestly exercised without destroying that history.
 
+## Phase 10 — Public presence and acquisition architecture (in progress)
+
+A deliberate shift in how LJHoliday acquires customers: not by contacting
+prospects, but by publishing things worth discovering, following and
+trusting. Permanent operating principles: no unsolicited sales email, no
+automated direct-message campaigns, no purchased contact lists, no fake
+identities or fabricated testimonials, no repetitive promotional posting,
+no manufactured engagement, no disguising commercial interests, no
+publication quotas that reward noise. Email remains available for
+customer service, transactional correspondence, requested proposals and
+replies to an established conversation — never to start one (see Phase 4's
+retirement of `discover_prospect`/`qualify_prospect`/`outreach` above).
+Recommended build order: a genuinely useful public website, then an
+autonomous Bluesky presence, then continuous social listening and
+commercial research — this phase covers only the first.
+
+- **`/website` (`WebsiteController`).** A directory path under the existing
+  domain, not a subdomain, registered ahead of the `/{slug}` catch-all
+  exactly like `/admin` is; `website` is reserved in
+  `ProductRepository::RESERVED_SLUGS` so a product can never claim it.
+  `/website` lists the business's actual published `digital` products
+  (queried live, never hardcoded) with an honest empty state when there
+  are none yet, and links to the site's free resources.
+- **A free interactive resource, not a lead magnet.** `/website/calculator`
+  is a cash-flow forecasting calculator: given a starting cash balance,
+  monthly revenue, monthly expenses and the average days customers take to
+  actually pay, it projects a month-by-month cash balance and demonstrates
+  that a business can be profitable every month and still go cash-negative
+  purely from the collection delay. No email address or registration is
+  requested or required, and nothing entered is sent anywhere — the whole
+  projection runs client-side in `public/assets/calculator.js`.
+- **The application's first JavaScript**, by the owner's explicit,
+  precedent-setting authorization — this codebase had none before. Kept
+  to exactly what the calculator needs: no framework, no build step, no
+  third-party script, a single `<script defer>` file. The chart is drawn
+  as a plain SVG via `document.createElementNS`, not a charting library.
+- **`public/assets/website.css`** is a separate stylesheet from
+  `admin.css`: the admin console is a restrained dark operations display,
+  but the public site is the thing a stranger is meant to discover and
+  trust, so it uses a light, readable theme of its own.
+
+Not yet built: an autonomous Bluesky presence and continuous social
+listening/commercial research (the next two recommended phases), and any
+persistent record of communities, their participation rules, or which
+public contributions actually attracted a visitor or a customer.
+
 ## Operating authority
 
 `operational_settings.suspended` is the global switch: `bin/console suspend`

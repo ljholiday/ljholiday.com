@@ -10,6 +10,7 @@ use LjHoliday\App\Controller\HomeController;
 use LjHoliday\App\Controller\OrderController;
 use LjHoliday\App\Controller\ProductController;
 use LjHoliday\App\Controller\StripeWebhookController;
+use LjHoliday\App\Controller\WebsiteController;
 use LjHoliday\Framework\Application;
 
 return static function (Application $app): void {
@@ -36,6 +37,10 @@ return static function (Application $app): void {
     $app->router()->post('/admin/controls/budget', [AdminControlsController::class, 'setBudget'], 'admin.controls.budget');
     $app->router()->post('/admin/controls/objectives', [AdminControlsController::class, 'createObjective'], 'admin.controls.objectives.create');
     $app->router()->post('/admin/controls/objectives/{id}', [AdminControlsController::class, 'updateObjective'], 'admin.controls.objectives.update');
+
+    // Registered before the catch-all below so a product can never be slugged "website".
+    $app->router()->get('/website', [WebsiteController::class, 'index'], 'website.index');
+    $app->router()->get('/website/calculator', [WebsiteController::class, 'calculator'], 'website.calculator');
 
     // Catch-all: must stay last so it never shadows a more specific route above.
     $app->router()->get('/{slug}', [ProductController::class, 'show'], 'product.show');

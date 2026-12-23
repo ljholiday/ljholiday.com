@@ -49,7 +49,7 @@ The web document root must be `public/`. Application routes live in `routes/web.
 - `config/config.php` is the only code that reads deployment environment values.
 - `templates/` contains server-rendered views.
 - `migrations/` holds numbered, checksummed SQL files applied by `bin/console migrate:up`.
-- `docs/architecture.md` is the seven-phase LJHoliday business architecture and provisioning checklist.
+- `docs/architecture.md` is the phased LJHoliday business architecture and provisioning checklist.
 - `docs/deployment.md` is the production deployment procedure: configuration template, preflight, migration/backup, deploy/rollback, cron, suspended-state verification, the independent activation controls, the consolidated owner provisioning checklist, and the Stripe restricted key's minimum permissions.
 
 ## Business infrastructure (Phase 1)
@@ -376,6 +376,35 @@ a retired cold-contact pipeline remain on file (`ProspectRepository`,
   `COMMERCE_LIVE_AUTHORIZED=true` is explicitly set, independent of
   `APP_ENV`. Live provisioning and live charges require that separate,
   explicit authorization.
+
+## Public website and free resources (Phase 10, in progress)
+
+LJHoliday's customer-acquisition architecture is a public presence people
+discover, follow and trust — not outbound contact (see "No unsolicited
+commercial contact" above). Permanent operating principles: no
+unsolicited sales email, no automated DM campaigns, no purchased contact
+lists, no fake identities or fabricated testimonials, no repetitive
+promotional posting, no manufactured engagement, no disguising commercial
+interests, no publication quotas that reward noise.
+
+- `WebsiteController` serves `/website` (lists actually-published `digital`
+  products, live from `ProductRepository`, with an honest empty state) and
+  `/website/calculator`, registered ahead of the `/{slug}` catch-all;
+  `website` is reserved in `ProductRepository::RESERVED_SLUGS`.
+- `/website/calculator` is a free cash-flow forecasting calculator — no
+  email address or registration — that projects a month-by-month cash
+  balance from starting cash, monthly revenue/expenses and customers'
+  average payment delay, demonstrating that a profitable business can
+  still go cash-negative purely from that delay.
+- The application's first JavaScript (`public/assets/calculator.js`), by
+  explicit owner authorization: no framework, no build step, no
+  third-party script — a plain SVG chart drawn with
+  `document.createElementNS`. `public/assets/website.css` is a separate,
+  light, public-facing stylesheet from the admin console's dark theme.
+- Not yet built: an autonomous Bluesky presence and continuous social
+  listening/commercial research (the next two recommended phases), and
+  any persistent record of communities, people, or which public
+  contributions actually attracted a visitor or a customer.
 
 ## Shelfpress reconciliation (Phase 5)
 

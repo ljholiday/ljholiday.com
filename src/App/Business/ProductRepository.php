@@ -14,7 +14,7 @@ final class ProductRepository
     private const RESERVED_SLUGS = [
         '', 'admin', 'api', 'assets', 'buy', 'console', 'cron', 'favicon.ico',
         'hello', 'orders', 'private', 'public', 'robots.txt', 'sitemap.xml',
-        'storage', 'stripe', 'vendor',
+        'storage', 'stripe', 'vendor', 'website',
     ];
 
     public function __construct(private readonly PDO $db)
