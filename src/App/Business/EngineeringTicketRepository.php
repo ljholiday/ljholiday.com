@@ -69,6 +69,47 @@ final class EngineeringTicketRepository
         $statement->execute([$resolutionSummary, $id]);
     }
 
+    /**
+     * Records which engineering-registry job is now the one outstanding for this ticket, and
+     * the stage that submitting it moves the ticket to -- the job's own live status is never
+     * stored here, only read fresh from the registry when EngineeringReasoningHandler next
+     * builds its context. sandbox_job_id and deploy_job_id are independent columns (a ticket
+     * can have a sandbox job and a deploy job outstanding at different points, never both
+     * meaningfully at once in the current workflow, but neither overwrites unrelated state).
+     */
+    public function recordSandboxJob(int $id, int $jobId, string $stage): void
+    {
+        $statement = $this->db->prepare(
+            'UPDATE engineering_tickets SET sandbox_job_id = ?, stage = ? WHERE id = ?',
+        );
+        $statement->execute([$jobId, $stage, $id]);
+    }
+
+    public function recordDeployJob(int $id, int $jobId, string $stage, ?int $prNumber = null): void
+    {
+        if ($prNumber !== null) {
+            $statement = $this->db->prepare(
+                'UPDATE engineering_tickets SET deploy_job_id = ?, stage = ?, pr_number = ? WHERE id = ?',
+            );
+            $statement->execute([$jobId, $stage, $prNumber, $id]);
+
+            return;
+        }
+
+        $statement = $this->db->prepare(
+            'UPDATE engineering_tickets SET deploy_job_id = ?, stage = ? WHERE id = ?',
+        );
+        $statement->execute([$jobId, $stage, $id]);
+    }
+
+    public function updateStage(int $id, string $stage, ?string $note = null): void
+    {
+        $statement = $this->db->prepare(
+            'UPDATE engineering_tickets SET stage = ?, last_job_note = ? WHERE id = ?',
+        );
+        $statement->execute([$stage, $note, $id]);
+    }
+
     /** @return array<string, mixed>|null */
     public function find(int $id): ?array
     {

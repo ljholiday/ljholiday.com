@@ -68,6 +68,9 @@ final class AgentActionExecutor
         'respond_to_discovery',
         'reallocate_resources',
         'triage_discovery',
+        'submit_sandbox_job',
+        'submit_deploy_job',
+        'resolve_ticket',
     ];
 
     private const CAMPAIGN_EVALUATION_DECISIONS = ['continue', 'adjust', 'expand', 'terminate'];
@@ -104,6 +107,7 @@ final class AgentActionExecutor
         private readonly PublicationService $publications,
         private readonly ReferralRepository $referrals,
         private readonly FunctionalAreaRepository $functionalAreas,
+        private readonly EngineeringRegistryClient $engineeringRegistry,
     ) {
     }
 
@@ -157,6 +161,9 @@ final class AgentActionExecutor
             'respond_to_discovery' => $this->executeRespondToDiscovery($payload),
             'reallocate_resources' => $this->executeReallocateResources($payload),
             'triage_discovery' => $this->executeTriageDiscovery($payload),
+            'submit_sandbox_job' => $this->executeSubmitSandboxJob($payload),
+            'submit_deploy_job' => $this->executeSubmitDeployJob($payload),
+            'resolve_ticket' => $this->executeResolveTicket($payload),
             default => throw new DomainException("Unknown agent action type: {$actionType}"),
         };
     }
@@ -1056,7 +1063,7 @@ final class AgentActionExecutor
     /**
      * The only action that moves money between every other functional area at once, exercised
      * solely by BusinessStrategyReasoningHandler. FunctionalAreaRepository::reallocate() itself
-     * enforces that all five known keys are present and sum to exactly 100.
+     * enforces that all six known keys are present and sum to exactly 100.
      *
      * @param array<string, mixed> $payload
      */
@@ -1083,6 +1090,82 @@ final class AgentActionExecutor
         }
 
         $this->discoveries->triage($discoveryId, $verdict);
+    }
+
+    private const SANDBOX_JOB_TYPES = ['read_file', 'apply_patch', 'run_tests'];
+    private const DEPLOY_JOB_TYPES = ['open_pr', 'check_pr_status', 'merge', 'deploy', 'rollback'];
+
+    /**
+     * Queues one job on the engineering registry's sandbox queue and records which one is now
+     * outstanding for this ticket -- this method never waits for it, and never executes
+     * anything itself; the sandbox worker, on a different machine, is the only thing that
+     * does.
+     *
+     * @param array<string, mixed> $payload
+     */
+    private function executeSubmitSandboxJob(array $payload): void
+    {
+        $ticketId = (int) ($payload['ticket_id'] ?? 0);
+        $jobType = (string) ($payload['job_type'] ?? '');
+        $jobPayload = is_array($payload['payload'] ?? null) ? $payload['payload'] : [];
+
+        if ($ticketId <= 0 || $this->engineeringTickets->find($ticketId) === null) {
+            throw new DomainException('submit_sandbox_job needs an existing ticket_id.');
+        }
+        if (!in_array($jobType, self::SANDBOX_JOB_TYPES, true)) {
+            throw new DomainException('submit_sandbox_job needs job_type to be one of: ' . implode(', ', self::SANDBOX_JOB_TYPES));
+        }
+
+        $jobId = $this->engineeringRegistry->submitSandboxJob($jobType, $jobPayload);
+        $this->engineeringTickets->recordSandboxJob($ticketId, $jobId, "sandbox:{$jobType}");
+        $this->activity->record(
+            category: 'agent',
+            summary: "Submitted a {$jobType} job (#{$jobId}) to the engineering sandbox for ticket #{$ticketId}.",
+        );
+    }
+
+    /** @param array<string, mixed> $payload */
+    private function executeSubmitDeployJob(array $payload): void
+    {
+        $ticketId = (int) ($payload['ticket_id'] ?? 0);
+        $jobType = (string) ($payload['job_type'] ?? '');
+        $jobPayload = is_array($payload['payload'] ?? null) ? $payload['payload'] : [];
+
+        if ($ticketId <= 0 || $this->engineeringTickets->find($ticketId) === null) {
+            throw new DomainException('submit_deploy_job needs an existing ticket_id.');
+        }
+        if (!in_array($jobType, self::DEPLOY_JOB_TYPES, true)) {
+            throw new DomainException('submit_deploy_job needs job_type to be one of: ' . implode(', ', self::DEPLOY_JOB_TYPES));
+        }
+
+        $jobId = $this->engineeringRegistry->submitDeployJob($jobType, $jobPayload);
+        $prNumber = $jobType === 'open_pr' ? null : $this->engineeringTickets->find($ticketId)['pr_number'] ?? null;
+        $this->engineeringTickets->recordDeployJob($ticketId, $jobId, "deploy:{$jobType}", $prNumber !== null ? (int) $prNumber : null);
+        $this->activity->record(
+            category: 'agent',
+            summary: "Submitted a {$jobType} job (#{$jobId}) to the engineering deployer for ticket #{$ticketId}.",
+        );
+    }
+
+    /** @param array<string, mixed> $payload */
+    private function executeResolveTicket(array $payload): void
+    {
+        $ticketId = (int) ($payload['ticket_id'] ?? 0);
+        $resolutionSummary = trim((string) ($payload['resolution_summary'] ?? ''));
+
+        if ($ticketId <= 0 || $this->engineeringTickets->find($ticketId) === null) {
+            throw new DomainException('resolve_ticket needs an existing ticket_id.');
+        }
+        if ($resolutionSummary === '') {
+            throw new DomainException('resolve_ticket needs a non-empty resolution_summary.');
+        }
+
+        $this->engineeringTickets->resolve($ticketId, $resolutionSummary);
+        $this->activity->record(
+            category: 'agent',
+            summary: "Resolved engineering ticket #{$ticketId}: {$resolutionSummary}",
+            requiresOwnerAttention: true,
+        );
     }
 
     private function requireCampaignId(array $payload): int

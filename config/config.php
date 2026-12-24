@@ -207,6 +207,21 @@ return [
             'x' => $env('X_API_BASE', ''),
         ],
     ],
+    // Issue #83: the engineering functional area's own registry client, talking to
+    // lonnholiday.com's shared engineering job queue -- two physically separate token/URL
+    // pairs, one per queue, exactly mirroring that resource's own sandbox/deploy separation.
+    // This application itself holds neither a GitHub credential nor SSH access: it only ever
+    // submits a job and reads a job's own status back.
+    'engineering_registry' => (static function () use ($env): array {
+        $base = rtrim((string) $env('ENGINEERING_REGISTRY_URL', ''), '/');
+
+        return [
+            'sandbox_url' => $base !== '' ? $base . '/sandbox' : '',
+            'sandbox_token' => $env('ENGINEERING_SANDBOX_CONSUMER_TOKEN', ''),
+            'deploy_url' => $base !== '' ? $base . '/deploy' : '',
+            'deploy_token' => $env('ENGINEERING_DEPLOY_CONSUMER_TOKEN', ''),
+        ];
+    })(),
 ];
 
 /**

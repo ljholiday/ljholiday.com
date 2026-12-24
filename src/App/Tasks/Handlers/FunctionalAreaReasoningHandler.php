@@ -16,7 +16,7 @@ use RuntimeException;
 use Throwable;
 
 /**
- * The shared mechanics every one of the five functional-area reasoning handlers uses: its own
+ * The shared mechanics every one of the six functional-area reasoning handlers uses: its own
  * failure streak with auto-block after repeated failure, and the two global guard conditions
  * (depleted capital, no provider configured), implemented once rather than once per area. A
  * concrete subclass supplies only what is genuinely area-specific: which actions it may

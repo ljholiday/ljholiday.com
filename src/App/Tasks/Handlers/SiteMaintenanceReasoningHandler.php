@@ -11,7 +11,7 @@ use LjHoliday\App\Business\WebsiteInspectionRepository;
 
 /**
  * Site maintenance: the business's own public presence -- deliberately the smallest of the
- * five functional allocations, so routine site edits cannot crowd out the others. Acts only on
+ * six functional allocations, so routine site edits cannot crowd out the others. Acts only on
  * the permanent storefront and any other site already created; it does not decide what to sell
  * (product_development) or who to reach (customer_acquisition).
  */
@@ -111,7 +111,7 @@ final class SiteMaintenanceReasoningHandler extends FunctionalAreaReasoningHandl
             . 'strategy, which each reason on their own separate schedule. Take the single next '
             . 'bounded action that fixes a real, demonstrated deficiency in the public site -- '
             . 'never a cosmetic change made for its own sake, since this function\'s own time and '
-            . 'budget are intentionally the smallest of the five. update_site_page changes a '
+            . 'budget are intentionally the smallest of the six. update_site_page changes a '
             . 'page\'s theme, copy or sections (including the permanent storefront\'s own pages '
             . '-- "index", "calculator", "product", "buy", "order" -- as a presentation skin '
             . 'over their existing, working logic); create_site starts a genuinely new public '

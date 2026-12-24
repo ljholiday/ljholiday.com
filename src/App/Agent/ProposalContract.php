@@ -153,17 +153,34 @@ final class ProposalContract
                 . '"avoid" or it already has a response',
             'reallocate_resources' => 'reallocate_resources {"percentages": {"acquisition": '
                 . 'number, "market_research": number, "product_development": number, '
-                . '"business_strategy": number, "site_maintenance": number}, "rationale": '
-                . 'string} -- changes every functional area\'s own scheduling weight at once (a '
-                . 'relative share of the scheduler\'s workload-driven turns, never a dollar '
-                . 'budget); the five percentages must sum to exactly 100, and rationale must be '
-                . 'grounded in real spend/effort-vs-outcome data, never a guess',
+                . '"business_strategy": number, "site_maintenance": number, "engineering": '
+                . 'number}, "rationale": string} -- changes every functional area\'s own '
+                . 'scheduling weight at once (a relative share of the scheduler\'s '
+                . 'workload-driven turns, never a dollar budget); the six percentages must sum '
+                . 'to exactly 100, and rationale must be grounded in real '
+                . 'spend/effort-vs-outcome data, never a guess',
             'triage_discovery' => 'triage_discovery {"discovery_id": number, "verdict": '
                 . '"promising"|"discarded"} -- the one action this cheap-tier classification '
                 . 'pass may take: judging only whether a single discovery\'s own expressed_problem '
                 . 'shows real commercial relevance worth a later, more expensive '
                 . 'evaluate_discovery, never the full judgment evaluate_discovery itself makes. '
                 . '"discarded" removes it from frontier\'s attention entirely',
+            'submit_sandbox_job' => 'submit_sandbox_job {"ticket_id": number, "job_type": '
+                . '"read_file"|"apply_patch"|"run_tests", "payload": object} -- queues one job '
+                . 'on the engineering registry\'s sandbox queue and returns immediately; '
+                . 'payload is {"path": string} for read_file, {"description": string, "files": '
+                . '[{"path": string, "content": string}]} for apply_patch (full file contents, '
+                . 'never a hand-written diff), or {} for run_tests',
+            'submit_deploy_job' => 'submit_deploy_job {"ticket_id": number, "job_type": '
+                . '"open_pr"|"check_pr_status"|"merge"|"deploy"|"rollback", "payload": object} '
+                . '-- queues one job on the engineering registry\'s deploy queue and returns '
+                . 'immediately; payload is {"branch": string, "title": string, "body": string, '
+                . '"diff": string} for open_pr (diff must be the exact text a prior run_tests '
+                . 'job already validated), {"pr_number": number} for check_pr_status or merge, '
+                . '{} for deploy, or {"reason": string} for rollback',
+            'resolve_ticket' => 'resolve_ticket {"ticket_id": number, "resolution_summary": '
+                . 'string} -- closes an engineering ticket; use only once a fix is actually '
+                . 'deployed and verified, never merely merged',
         ];
     }
 

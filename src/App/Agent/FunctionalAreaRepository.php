@@ -8,14 +8,14 @@ use DomainException;
 use PDO;
 
 /**
- * The five independent business functions (Phase 13) and each one's own reasoning schedule,
+ * The six independent business functions (Phase 13) and each one's own reasoning schedule,
  * failure streak and share of the daily AI budget -- replacing the single cross-objective
  * reasoning loop's "whatever the model picks" allocation with one the business can see and,
  * through reallocate_resources, adjust for itself based on measured results.
  */
 final class FunctionalAreaRepository
 {
-    public const AREA_KEYS = ['acquisition', 'market_research', 'product_development', 'business_strategy', 'site_maintenance'];
+    public const AREA_KEYS = ['acquisition', 'market_research', 'product_development', 'business_strategy', 'site_maintenance', 'engineering'];
 
     public function __construct(private readonly PDO $db)
     {
@@ -159,13 +159,13 @@ final class FunctionalAreaRepository
     /**
      * Changes every area's scheduling weight at once, as one decision with one rationale --
      * never one area at a time, which could leave the set not summing to 100 between calls.
-     * Validates all five known keys are present and sum to exactly 100.00 before writing
+     * Validates all six known keys are present and sum to exactly 100.00 before writing
      * anything. This is a scheduling priority now (Issue #81), not a dollar split: it changes
      * how often an area's own backlog wins FunctionalAreaRepository::applySwrrRound(), never a
      * per-area spending ceiling -- the only dollar ceilings left are the two global ones
      * AgentService::act() itself enforces, unaffected by this call.
      *
-     * @param array<string, float> $percentages area_key => weight_percent, all five required
+     * @param array<string, float> $percentages area_key => weight_percent, all six required
      */
     public function reallocate(array $percentages, string $rationale): void
     {

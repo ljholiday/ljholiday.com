@@ -617,6 +617,7 @@ try {
             $app->container()->get(\LjHoliday\App\Acquisition\PublicationService::class),
             $app->container()->get(\LjHoliday\App\Business\ReferralRepository::class),
             $app->container()->get(\LjHoliday\App\Agent\FunctionalAreaRepository::class),
+            $app->container()->get(\LjHoliday\App\Agent\EngineeringRegistryClient::class),
         ),
         $settings,
         $activity,

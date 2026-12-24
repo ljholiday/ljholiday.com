@@ -9,7 +9,7 @@ use LjHoliday\App\Tasks\TaskHandler;
 use LjHoliday\App\Tasks\TaskQueue;
 
 /**
- * The one task the queue dispatches for all five functional areas now (Issue #81): each
+ * The one task the queue dispatches for all six functional areas now (Issue #81): each
  * concrete FunctionalAreaReasoningHandler is no longer itself a TaskHandler, no longer
  * self-perpetuating on its own fixed cooldown, and no longer decides for itself whether it
  * runs. This handler asks FunctionalAreaScheduler which areas are actually due this tick
@@ -29,6 +29,7 @@ final class FunctionalAreaSchedulerHandler implements TaskHandler
         private readonly ProductDevelopmentReasoningHandler $productDevelopment,
         private readonly SiteMaintenanceReasoningHandler $siteMaintenance,
         private readonly BusinessStrategyReasoningHandler $businessStrategy,
+        private readonly EngineeringReasoningHandler $engineering,
     ) {
     }
 
@@ -45,6 +46,7 @@ final class FunctionalAreaSchedulerHandler implements TaskHandler
             'product_development' => $this->productDevelopment,
             'site_maintenance' => $this->siteMaintenance,
             'business_strategy' => $this->businessStrategy,
+            'engineering' => $this->engineering,
         ];
 
         foreach ($this->scheduler->pickCycles($handlersByAreaKey) as $areaKey) {

@@ -39,7 +39,31 @@
         "test:acquisition": "php tests/acquisition.php",
         "test:functional-areas": "php tests/functional_areas.php",
         "test:discovery-triage": "php tests/discovery_triage.php",
-        "test:e2e": "php tests/e2e.php"
+        "test:e2e": "php tests/e2e.php",
+        "test:all": [
+            "php tests/run.php",
+            "php tests/business.php",
+            "php tests/commerce.php",
+            "php tests/communications.php",
+            "php tests/agent.php",
+            "php tests/model_router.php",
+            "php tests/agent_reasoning_failures.php",
+            "php tests/administrative_expenses.php",
+            "php tests/admin_auth.php",
+            "php tests/admin_dashboard.php",
+            "php tests/owner_notifications.php",
+            "php tests/shelfpress.php",
+            "php tests/provenance_disclosure.php",
+            "php tests/stripe_verify.php",
+            "php tests/artifact_generation.php",
+            "php tests/reasoning_architecture.php",
+            "php tests/site_presentation.php",
+            "php tests/mandate_capabilities.php",
+            "php tests/acquisition.php",
+            "php tests/functional_areas.php",
+            "php tests/discovery_triage.php",
+            "php tests/e2e.php"
+        ]
     },
     "config": {
         "sort-packages": true

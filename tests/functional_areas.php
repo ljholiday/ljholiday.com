@@ -112,10 +112,12 @@ $cleanup = static function () use ($pdo, $areas, $originalAreas, $settings, $ori
 };
 
 try {
-    // --- 1. Seeded areas sum to 100 and cover exactly the five known keys ---
-    $check(count($originalAreas) === 5, 'exactly five functional areas are seeded');
-    $sum = round(array_sum(array_map(static fn (array $a): float => (float) $a['weight_percent'], $originalAreas)), 2);
-    $check($sum === 100.00, 'the seeded scheduling weights sum to exactly 100');
+    // --- 1. Seeded areas cover exactly the six known keys. Their sum is not itself asserted
+    // here: Issue #83 added engineering's own weight without rebalancing the original five,
+    // since a relative scheduling weight (Issue #81) has no requirement to sum to any
+    // particular total -- only reallocate_resources' own all-at-once change enforces summing
+    // to 100, verified separately below. ---
+    $check(count($originalAreas) === 6, 'exactly six functional areas are seeded');
     $check(
         array_diff(FunctionalAreaRepository::AREA_KEYS, array_column($originalAreas, 'area_key')) === [],
         'every known area_key is present among the seeded rows',
@@ -134,20 +136,20 @@ try {
     $areas->recordReasoningSuccess('site_maintenance');
     $check((int) $areas->find('site_maintenance')['consecutive_failure_count'] === 0, 'recordReasoningSuccess resets the streak to zero');
 
-    // --- 3. reallocate(): validates presence of all five keys, their sum, and a non-empty rationale ---
+    // --- 3. reallocate(): validates presence of all six keys, their sum, and a non-empty rationale ---
     $missingKeyThrew = false;
     try {
         $areas->reallocate(['acquisition' => 100.0], 'incomplete');
     } catch (DomainException $error) {
         $missingKeyThrew = str_contains($error->getMessage(), 'missing percentages');
     }
-    $check($missingKeyThrew, 'reallocate() refuses a set missing any of the five known area keys');
+    $check($missingKeyThrew, 'reallocate() refuses a set missing any of the six known area keys');
 
     $badSumThrew = false;
     try {
         $areas->reallocate([
             'acquisition' => 50.0, 'market_research' => 20.0, 'product_development' => 20.0,
-            'business_strategy' => 10.0, 'site_maintenance' => 10.0, // sums to 110
+            'business_strategy' => 10.0, 'site_maintenance' => 10.0, 'engineering' => 10.0, // sums to 120
         ], 'does not sum to 100');
     } catch (DomainException $error) {
         $badSumThrew = str_contains($error->getMessage(), 'sum to exactly 100');
@@ -157,8 +159,8 @@ try {
     $emptyRationaleThrew = false;
     try {
         $areas->reallocate([
-            'acquisition' => 45.0, 'market_research' => 20.0, 'product_development' => 20.0,
-            'business_strategy' => 10.0, 'site_maintenance' => 5.0,
+            'acquisition' => 40.0, 'market_research' => 20.0, 'product_development' => 15.0,
+            'business_strategy' => 10.0, 'site_maintenance' => 5.0, 'engineering' => 10.0,
         ], '   ');
     } catch (DomainException $error) {
         $emptyRationaleThrew = str_contains($error->getMessage(), 'rationale');
@@ -166,18 +168,22 @@ try {
     $check($emptyRationaleThrew, 'reallocate() refuses an empty rationale');
 
     $areas->reallocate([
-        'acquisition' => 60.0, 'market_research' => 15.0, 'product_development' => 15.0,
-        'business_strategy' => 5.0, 'site_maintenance' => 5.0,
+        'acquisition' => 60.0, 'market_research' => 10.0, 'product_development' => 10.0,
+        'business_strategy' => 10.0, 'site_maintenance' => 5.0, 'engineering' => 5.0,
     ], 'acquisition underperformed its weight; testing reallocation');
     $reallocated = $areas->find('acquisition');
     $check((float) $reallocated['weight_percent'] === 60.0, 'reallocate() actually persists the new weight');
     $check($reallocated['last_reallocation_rationale'] === 'acquisition underperformed its weight; testing reallocation', 'reallocate() persists its own rationale');
     $check($reallocated['last_reallocated_at'] !== null, 'reallocate() stamps when it happened');
 
-    // Restore the owner's known weights for the SWRR tests below, independent of the above reallocation test.
+    // Restore the owner's known weights for the SWRR tests below, independent of the above
+    // reallocation test. engineering is given 0 here deliberately -- the SWRR-exactness test
+    // below passes only the original five keys to applySwrrRound(), so engineering's own
+    // weight does not affect it; 0 keeps the five historical values' own sum-to-100 property
+    // exactly as it was for that test's math.
     $areas->reallocate([
         'acquisition' => 45.0, 'market_research' => 20.0, 'product_development' => 20.0,
-        'business_strategy' => 10.0, 'site_maintenance' => 5.0,
+        'business_strategy' => 10.0, 'site_maintenance' => 5.0, 'engineering' => 0.0,
     ], 'reset for SWRR scheduling test');
     $pdo->prepare('UPDATE functional_areas SET current_weight = 0')->execute();
 

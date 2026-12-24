@@ -12,7 +12,7 @@ use LjHoliday\App\Business\OperationalSettings;
 /**
  * The two global conditions no functional area's own reasoning can do anything about --
  * depleted total operating capital, and no AI provider configured for the frontier tier --
- * shared by every one of the five independent per-area handlers through exactly one
+ * shared by every one of the six independent per-area handlers through exactly one
  * implementation and exactly one owner-notification dedup state, so the same real condition is
  * never notified about separately by each area that happens to hit it.
  */

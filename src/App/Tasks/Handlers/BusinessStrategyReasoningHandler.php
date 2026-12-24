@@ -13,12 +13,13 @@ use LjHoliday\App\Business\ProductRepository;
 
 /**
  * Business strategy: the function that sets and revises the objectives every other area reads,
- * routes a genuine capability gap to engineering, and -- through reallocate_resources -- is
- * the only one permitted to change each of the other four areas' own scheduling weight
- * (Issue #81: a relative share of FunctionalAreaScheduler's workload-driven turns, not a
- * dollar budget), based on their own real spend/token/duration-vs-outcome data, not a fixed
- * formula. The lowest-trust surface of the five in one sense (it can reweight the others) and
- * the smallest in another (10% of the weight), reasoning least often and with the broadest view.
+ * routes a genuine capability gap to engineering (one of the other five areas this reweights),
+ * and -- through reallocate_resources -- is the only one permitted to change each of the
+ * other five areas' own scheduling weight (Issue #81: a relative share of
+ * FunctionalAreaScheduler's workload-driven turns, not a dollar budget), based on their own
+ * real spend/token/duration-vs-outcome data, not a fixed formula. The lowest-trust surface of
+ * the six in one sense (it can reweight the others) and one of the smallest in another (10% of
+ * the weight), reasoning least often and with the broadest view.
  */
 final class BusinessStrategyReasoningHandler extends FunctionalAreaReasoningHandler
 {

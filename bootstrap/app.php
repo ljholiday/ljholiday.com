@@ -123,6 +123,7 @@ $app->container()->bind(IngestMailHandler::class, static function (Container $c)
 $app->container()->singleton(ModelRouter::class, new ModelRouter($config['model'], new ArtifactGeneratorRegistry()));
 $app->container()->singleton(SearchProvider::class, new BraveSearchProvider($config['research']));
 $app->container()->singleton(PlatformAdapterRegistry::class, new PlatformAdapterRegistry($config['acquisition']));
+$app->container()->singleton(\LjHoliday\App\Agent\EngineeringRegistryClient::class, new \LjHoliday\App\Agent\EngineeringRegistryClient($config['engineering_registry']));
 $app->container()->bind(SocialListeningService::class, static function (Container $c) use ($config): SocialListeningService {
     return new SocialListeningService(
         $c->get(PlatformAdapterRegistry::class),
@@ -165,6 +166,7 @@ $app->container()->bind(AgentActionExecutor::class, static function (Container $
         $c->get(\LjHoliday\App\Acquisition\PublicationService::class),
         $c->get(\LjHoliday\App\Business\ReferralRepository::class),
         $c->get(\LjHoliday\App\Agent\FunctionalAreaRepository::class),
+        $c->get(\LjHoliday\App\Agent\EngineeringRegistryClient::class),
     );
 });
 $app->container()->bind(AgentService::class, static function (Container $c): AgentService {
