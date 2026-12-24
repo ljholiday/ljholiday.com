@@ -245,12 +245,28 @@ function ljholiday_model_tier_config(string $tier, bool $enabledDefault): array
 
     return [
         'enabled' => ljholiday_config_bool($prefix . 'ENABLED', $enabledDefault),
-        'provider' => strtolower(ljholiday_config_env($prefix . 'PROVIDER', $providerFallback)),
-        'name' => ljholiday_config_env($prefix . 'NAME', $nameFallback),
+        'provider' => strtolower(ljholiday_config_env_or_fallback($prefix . 'PROVIDER', $providerFallback)),
+        'name' => ljholiday_config_env_or_fallback($prefix . 'NAME', $nameFallback),
         'input_price_per_million' => ljholiday_price_config($prefix . 'INPUT_PRICE_PER_MILLION') ?? $legacyInputPrice ?? 0.0,
         'cached_input_price_per_million' => ljholiday_price_config($prefix . 'CACHED_INPUT_PRICE_PER_MILLION'),
         'output_price_per_million' => ljholiday_price_config($prefix . 'OUTPUT_PRICE_PER_MILLION') ?? $legacyOutputPrice ?? 0.0,
     ];
+}
+
+/**
+ * Like ljholiday_config_env(), but a present, explicitly blank value (e.g. "MODEL_FRONTIER_NAME="
+ * left blank in .env.example, as shipped) is treated the same as genuinely unset -- it falls
+ * through to $fallback too, exactly as ljholiday_price_config() already treats a blank price.
+ * Without this, a deployment whose .env happens to omit a newer key entirely (falling through
+ * to the legacy AI_MODEL key correctly) and one whose .env carries that same key forward blank
+ * (the common case for any .env built from .env.example) would resolve differently, for no
+ * reason a deployment itself chose.
+ */
+function ljholiday_config_env_or_fallback(string $key, string $fallback): string
+{
+    $value = ljholiday_config_env($key, '');
+
+    return $value !== '' ? $value : $fallback;
 }
 
 /**
