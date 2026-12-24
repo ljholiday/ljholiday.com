@@ -31,8 +31,12 @@ jobs:
           MYSQL_ROOT_PASSWORD: ci_test_root_password
         ports:
           - 3306:3306
+        # Credentialed: plain "mysqladmin ping" connects as the container's own invoking user
+        # with no password, which this image's root user does not have -- every retry failed
+        # "access denied," never a readiness problem, and the service was marked unhealthy
+        # despite the server's own log already showing "ready for connections".
         options: >-
-          --health-cmd="mysqladmin ping"
+          --health-cmd="mysqladmin ping -uroot -pci_test_root_password"
           --health-interval=10s
           --health-timeout=5s
           --health-retries=10
