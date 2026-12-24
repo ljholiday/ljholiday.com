@@ -210,12 +210,14 @@ application is actually suspended before leaving it unattended:
 php bin/console verify:suspended
 ```
 
-This checks eight independent conditions and fails if even one of them is
+This checks eleven independent conditions and fails if even one of them is
 not in its safe/off state: `suspended=true`, `ai_daily_budget_cents<=0`,
 `research_enabled=false`, `publication_enabled=false`,
 `OUTBOUND_MAIL_ENABLED=false`, `CHECKOUT_ENABLED=false`,
-`COMMERCE_LIVE_AUTHORIZED=false`, `shelfpress_reconciliation_enabled=false`.
-It exits `0` only when every condition
+`COMMERCE_LIVE_AUTHORIZED=false`, `shelfpress_reconciliation_enabled=false`,
+`provenance_disclosure_reconciliation_enabled=false`,
+`social_listening_enabled=false`, `social_publication_enabled=false`
+(Phase 12). It exits `0` only when every condition
 passes, printing `ok`/`FAIL` per line either way — so a single control left
 on by mistake fails the whole check even if every other control is
 correctly off. Migration 010 sets `suspended=true` and seeds
@@ -226,7 +228,7 @@ anything; `verify:suspended` is what confirms that, rather than assuming it.
 
 ## 7. Independent activation controls
 
-Six capabilities are gated independently of one another, so turning one on
+Nine capabilities are gated independently of one another, so turning one on
 never implies any of the others are also on:
 
 | Capability | Control | Where | How to check | How to turn on |
@@ -237,21 +239,31 @@ never implies any of the others are also on:
 | Publication (products and sites, via `publish_site`) | `publication_enabled` | `operational_settings` (runtime) | `bin/console settings:get publication_enabled` | `bin/console settings:set publication_enabled true` |
 | Commerce | `CHECKOUT_ENABLED` (accept payment) + `COMMERCE_LIVE_AUTHORIZED` (charge for real) | `.env` (deployment) | read `.env`, or `preflight`'s commerce check | edit `.env` once Stripe is provisioned (and, separately, once ready to leave test mode), then redeploy |
 | Shelfpress reconciliation | `shelfpress_reconciliation_enabled` | `operational_settings` (runtime) | `bin/console settings:get shelfpress_reconciliation_enabled` | `bin/console settings:set shelfpress_reconciliation_enabled true` |
+| Provenance Disclosure reconciliation (Phase 12f) | `provenance_disclosure_reconciliation_enabled` | `operational_settings` (runtime) | `bin/console settings:get provenance_disclosure_reconciliation_enabled` | `bin/console settings:set provenance_disclosure_reconciliation_enabled true`, once `PROVENANCE_DISCLOSURE_STRIPE_SECRET_KEY` is also provisioned |
+| Social listening (Phase 12c) | `social_listening_enabled` | `operational_settings` (runtime) | `bin/console settings:get social_listening_enabled` | `bin/console settings:set social_listening_enabled true`, once at least one social account exists (`bin/console social:account:add`) |
+| Social publication (Phase 12d) | `social_publication_enabled` | `operational_settings` (runtime) | `bin/console settings:get social_publication_enabled` | `bin/console settings:set social_publication_enabled true` |
 
 Runtime-mutable controls (`ai_daily_budget_cents`, `research_enabled`,
-`publication_enabled`, `shelfpress_reconciliation_enabled`) are
-deliberately **not** in `.env`: the owner flips them without a redeploy,
-the same way `suspend`/`resume` already works. Deployment-time controls
-(`OUTBOUND_MAIL_ENABLED`, `CHECKOUT_ENABLED`, `COMMERCE_LIVE_AUTHORIZED`)
-pair with host-identity values that are only meaningful once their real
-credential exists, so they travel with the deployment that provisions that
-credential.
+`publication_enabled`, `shelfpress_reconciliation_enabled`,
+`provenance_disclosure_reconciliation_enabled`, `social_listening_enabled`,
+`social_publication_enabled`) are deliberately **not** in `.env`: the
+owner flips them without a redeploy, the same way `suspend`/`resume`
+already works. Deployment-time controls (`OUTBOUND_MAIL_ENABLED`,
+`CHECKOUT_ENABLED`, `COMMERCE_LIVE_AUTHORIZED`,
+`PROVENANCE_DISCLOSURE_STRIPE_SECRET_KEY`, and each platform's own
+`credential_env_ref`-named secrets) pair with host-identity values that
+are only meaningful once their real credential exists, so they travel
+with the deployment that provisions that credential. A social account's
+own `social_accounts.status` (set via `bin/console
+social:account:disable|resume`) is a further, per-account/per-platform
+control layered under `social_listening_enabled`/`social_publication_enabled`
+— one platform's failure or suspension never disables another's.
 
-Suspension (`suspended`) sits above all six: it stops new discretionary
+Suspension (`suspended`) sits above all nine: it stops new discretionary
 task claims — including `agent.reason` itself and agent-initiated
-`outreach` — regardless of which of the six are individually on, while
+`outreach` — regardless of which of the nine are individually on, while
 existing fulfillment obligations (replying to someone who already reached
-out, delivering what was already sold) keep running. The six controls
+out, delivering what was already sold) keep running. The nine controls
 above decide what the agent is *allowed* to attempt once resumed;
 `suspend`/`resume` decides whether it is allowed to attempt anything at
 all.
@@ -340,6 +352,33 @@ start spending, start publishing) only they can make.
   `bin/console stripe:verify` to confirm the added permissions actually
   took. Shelfpress itself is never modified, queried or required for this,
   and the sweep remains a read-only search of Stripe's own records.
+- [ ] **Provenance Disclosure reconciliation (Phase 12f):** a restricted
+  Stripe secret key for Provenance Disclosure's own account (it has never
+  shared LJHoliday's) as `PROVENANCE_DISCLOSURE_STRIPE_SECRET_KEY`, with
+  the same three read-only permissions (Payment Intents, Charges, Balance
+  Transactions) as Shelfpress's. Disabled by default (migration 030);
+  once provisioned, `bin/console settings:set
+  provenance_disclosure_reconciliation_enabled true`, then `bin/console
+  stripe:verify` to confirm the second gateway's access. Provenance
+  Disclosure's own flat-file `storage/pending/`/`storage/issued/` records
+  are never modified, queried or required for this.
+- [ ] **Social platform credentials (Phase 12b), per platform the owner
+  actually wants to use:** Bluesky (an app password —
+  `BLUESKY_<HANDLE>_APP_PASSWORD`) and Mastodon (an instance access token
+  — `MASTODON_<HANDLE>_ACCESS_TOKEN`) are free and self-service today;
+  Reddit's adapter is complete but its self-service "script" app
+  registration is currently closed (see `docs/acquisition-platforms.md`)
+  so it has no credential to provision yet; Facebook, Instagram,
+  Pinterest, YouTube, LinkedIn and X each additionally require a
+  business-verification or paid-API step documented per platform in that
+  same file, with no shortcut around it. Add each account with
+  `bin/console social:account:add` (owner-only; the credential is read
+  from `.env` at call time and never stored in the database, logged, or
+  placed in agent/reasoning context), then leave
+  `social_listening_enabled`/`social_publication_enabled` off until ready
+  to turn either on across every connected account at once (Section 7);
+  an individual account can still be disabled independently afterward
+  without touching the others.
 - [ ] **Admin dashboard login:** a real owner password, hashed with
   `php -r "echo password_hash('your password', PASSWORD_DEFAULT);"` and
   the output (never the plaintext) set as `ADMIN_PASSWORD_HASH`. Nothing
