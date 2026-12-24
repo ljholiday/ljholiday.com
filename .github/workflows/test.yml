@@ -1,11 +1,18 @@
 name: test
 
 # Issue #83: the required status check branch protection on main actually depends on. Runs
-# against a fresh MySQL service container and a fresh schema every time -- never the
+# against a fresh database service container and a fresh schema every time -- never the
 # interactive development database, never production, never a secret this application
 # itself holds in production (ANTHROPIC_API_KEY, STRIPE_SECRET_KEY, GITHUB_TOKEN and the
 # like are all left unset here; composer test:all already passes with every such integration
 # left at its safe, disabled default).
+#
+# The service image is mariadb, not mysql: both production (ssh elonara; confirmed via
+# `mysql` there itself warning "Deprecated program name... use mariadb instead") and this
+# laptop's own dev environment (MariaDB 11.8) really run MariaDB, and real MySQL 8 diverges
+# from it in observable ways -- tests/commerce.php's JSON_UNQUOTE/JSON_EXTRACT comparison
+# against activity_log.subject_id threw "Illegal mix of collations" under mysql:8.0 that
+# neither environment this actually ships to ever hits.
 on:
   push:
     branches: [main]
@@ -16,7 +23,7 @@ jobs:
     runs-on: ubuntu-latest
     services:
       mysql:
-        image: mysql:8.0
+        image: mariadb:11
         env:
           MYSQL_DATABASE: ljholiday
           MYSQL_USER: ljholiday
