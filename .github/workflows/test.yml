@@ -24,7 +24,12 @@ jobs:
           MYSQL_ROOT_PASSWORD: ci_test_root_password
         ports:
           - 3306:3306
+        # The migrations create every table utf8mb4_unicode_ci explicitly; the schema itself
+        # (and MYSQL_DATABASE's auto-created default) must match, or a cross-table comparison
+        # throws "Illegal mix of collations" the moment two differently-defaulted columns meet.
         options: >-
+          --character-set-server=utf8mb4
+          --collation-server=utf8mb4_unicode_ci
           --health-cmd="mysqladmin ping"
           --health-interval=10s
           --health-timeout=5s
