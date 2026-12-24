@@ -90,6 +90,7 @@ $check = static function (bool $condition, string $message) use (&$failures): vo
 };
 
 $settings = $app->container()->get(OperationalSettings::class);
+$originalSuspended = $settings->isSuspended();
 $originalDailyBudget = $settings->get('ai_daily_budget_cents', '0');
 $originalTotalCapital = $settings->get('total_operating_capital_cents', '0');
 $areas = $app->container()->get(\LjHoliday\App\Agent\FunctionalAreaRepository::class);
@@ -122,7 +123,7 @@ $anthropicResponse = static function (array $proposal): array {
 
 $cleanup = static function () use (
     $pdo, $productSlug, $objectiveId, $fixtureDir, $fixtureProcess, $settings,
-    $originalDailyBudget, $originalTotalCapital, $originalProductDevelopmentArea, $originalBusinessStrategyArea,
+    $originalSuspended, $originalDailyBudget, $originalTotalCapital, $originalProductDevelopmentArea, $originalBusinessStrategyArea,
 ): void {
     $productId = $pdo->prepare('SELECT id FROM products WHERE slug = ?');
     $productId->execute([$productSlug]);
@@ -149,6 +150,11 @@ $cleanup = static function () use (
         }
     }
 
+    if ($originalSuspended) {
+        $settings->suspend();
+    } else {
+        $settings->resume();
+    }
     $settings->set('ai_daily_budget_cents', (string) $originalDailyBudget);
     $settings->set('total_operating_capital_cents', (string) $originalTotalCapital);
 
@@ -163,6 +169,7 @@ $cleanup = static function () use (
 };
 
 try {
+    $settings->resume();
     $settings->set('ai_daily_budget_cents', '100000');
     $settings->set('total_operating_capital_cents', '1000000');
 
