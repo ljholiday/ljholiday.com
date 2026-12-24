@@ -273,7 +273,7 @@ try {
     $pdo->prepare("UPDATE functional_areas SET last_reasoned_at = NULL WHERE area_key = 'product_development'")->execute();
     $productDevelopmentReasoner = $app->container()->get(ProductDevelopmentReasoningHandler::class);
     $respond($anthropicResponse(['action_type' => 'note', 'action_payload' => ['summary' => 'Reviewed.'], 'rationale' => 'n/a']));
-    $productDevelopmentReasoner->handle([]);
+    $productDevelopmentReasoner->runOneCycle();
     $sentContext = json_decode((string) file_get_contents($fixtureDir . '/request.json'), true);
     $sentPrompt = $sentContext['messages'][0]['content'];
     $sentPrompt = is_array($sentPrompt) ? ($sentPrompt[0]['text'] ?? '') : $sentPrompt;
@@ -283,7 +283,7 @@ try {
     $pdo->prepare("UPDATE functional_areas SET last_reasoned_at = NULL WHERE area_key = 'business_strategy'")->execute();
     $businessStrategyReasoner = $app->container()->get(BusinessStrategyReasoningHandler::class);
     $respond($anthropicResponse(['action_type' => 'note', 'action_payload' => ['summary' => 'Reviewed.'], 'rationale' => 'n/a']));
-    $businessStrategyReasoner->handle([]);
+    $businessStrategyReasoner->runOneCycle();
     $sentContext = json_decode((string) file_get_contents($fixtureDir . '/request.json'), true);
     $sentPrompt = $sentContext['messages'][0]['content'];
     $sentPrompt = is_array($sentPrompt) ? ($sentPrompt[0]['text'] ?? '') : $sentPrompt;

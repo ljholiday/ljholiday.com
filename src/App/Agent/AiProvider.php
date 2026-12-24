@@ -19,7 +19,12 @@ interface AiProvider
      * @param array<string, mixed> $context
      * @param list<string> $images
      * @param array<int, string>|null $allowedActions
-     * @return array{action_type: string, action_payload: array<string, mixed>, rationale: string, model: string, prompt_tokens: int, completion_tokens: int, cached_tokens: int, cost_cents: float}
+     * duration_ms is the real compute time this call took -- Issue #81's "measure effort
+     * independently of expenditure" -- never the full elapsed time of indirect transports
+     * that include queueing or network overhead the provider itself can separate out (a
+     * registry-backed provider reports only the actual inference time, not its own polling).
+     *
+     * @return array{action_type: string, action_payload: array<string, mixed>, rationale: string, model: string, prompt_tokens: int, completion_tokens: int, cached_tokens: int, cost_cents: float, duration_ms: int}
      */
     public function propose(string $taskType, string $prompt, array $context, array $images = [], ?array $allowedActions = null): array;
 

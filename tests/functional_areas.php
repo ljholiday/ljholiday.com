@@ -3,23 +3,28 @@
 declare(strict_types=1);
 
 /**
- * Phase 13: the five independent functional areas (acquisition, market_research,
- * product_development, business_strategy, site_maintenance) and their own reasoning
- * schedule, failure streak and share of the daily AI budget -- replacing the single
- * cross-objective reasoning loop's "whatever the model picks" allocation.
+ * Phase 13 / Issue #81: the five independent functional areas (acquisition, market_research,
+ * product_development, business_strategy, site_maintenance), their own reasoning/failure
+ * streak, and weighted workload scheduling (Smooth Weighted Round Robin) against each area's
+ * own scheduling weight.
  */
 
 use LjHoliday\App\Agent\AgentActionExecutor;
 use LjHoliday\App\Agent\AgentProposalRepository;
 use LjHoliday\App\Agent\AgentService;
-use LjHoliday\App\Agent\FunctionalAreaBudget;
 use LjHoliday\App\Agent\FunctionalAreaRepository;
+use LjHoliday\App\Agent\FunctionalAreaScheduler;
 use LjHoliday\App\Agent\ModelRouter;
 use LjHoliday\App\Agent\ModelTier;
 use LjHoliday\App\Business\ActivityLog;
 use LjHoliday\App\Business\AdministrativeExpenseRepository;
 use LjHoliday\App\Business\LedgerRepository;
 use LjHoliday\App\Business\OperationalSettings;
+use LjHoliday\App\Tasks\Handlers\AcquisitionReasoningHandler;
+use LjHoliday\App\Tasks\Handlers\BusinessStrategyReasoningHandler;
+use LjHoliday\App\Tasks\Handlers\MarketResearchReasoningHandler;
+use LjHoliday\App\Tasks\Handlers\ProductDevelopmentReasoningHandler;
+use LjHoliday\App\Tasks\Handlers\SiteMaintenanceReasoningHandler;
 
 $findPort = static function (): int {
     for ($attempt = 0; $attempt < 20; $attempt++) {
@@ -80,7 +85,7 @@ $check = static function (bool $condition, string $message) use (&$failures): vo
 $areas = $app->container()->get(FunctionalAreaRepository::class);
 $proposals = $app->container()->get(AgentProposalRepository::class);
 $settings = $app->container()->get(OperationalSettings::class);
-$budget = $app->container()->get(FunctionalAreaBudget::class);
+$scheduler = $app->container()->get(FunctionalAreaScheduler::class);
 
 $originalAreas = $areas->all();
 $originalDailyBudget = $settings->get('ai_daily_budget_cents', '0');
@@ -90,9 +95,9 @@ $originalTotalCapital = $settings->get('total_operating_capital_cents', '0');
 $cleanup = static function () use ($pdo, $areas, $originalAreas, $settings, $originalDailyBudget, $originalSuspended, $originalTotalCapital): void {
     foreach ($originalAreas as $area) {
         $pdo->prepare(
-            'UPDATE functional_areas SET allocation_percent = ?, consecutive_failure_count = ?, last_failure_reason = ?, last_reasoned_at = ?, last_reallocated_at = ?, last_reallocation_rationale = ? WHERE area_key = ?',
+            'UPDATE functional_areas SET weight_percent = ?, current_weight = ?, consecutive_failure_count = ?, last_failure_reason = ?, last_reasoned_at = ?, last_reallocated_at = ?, last_reallocation_rationale = ? WHERE area_key = ?',
         )->execute([
-            $area['allocation_percent'], $area['consecutive_failure_count'], $area['last_failure_reason'],
+            $area['weight_percent'], $area['current_weight'], $area['consecutive_failure_count'], $area['last_failure_reason'],
             $area['last_reasoned_at'], $area['last_reallocated_at'], $area['last_reallocation_rationale'], $area['area_key'],
         ]);
     }
@@ -109,8 +114,8 @@ $cleanup = static function () use ($pdo, $areas, $originalAreas, $settings, $ori
 try {
     // --- 1. Seeded areas sum to 100 and cover exactly the five known keys ---
     $check(count($originalAreas) === 5, 'exactly five functional areas are seeded');
-    $sum = round(array_sum(array_map(static fn (array $a): float => (float) $a['allocation_percent'], $originalAreas)), 2);
-    $check($sum === 100.00, 'the seeded allocation percentages sum to exactly 100');
+    $sum = round(array_sum(array_map(static fn (array $a): float => (float) $a['weight_percent'], $originalAreas)), 2);
+    $check($sum === 100.00, 'the seeded scheduling weights sum to exactly 100');
     $check(
         array_diff(FunctionalAreaRepository::AREA_KEYS, array_column($originalAreas, 'area_key')) === [],
         'every known area_key is present among the seeded rows',
@@ -163,22 +168,92 @@ try {
     $areas->reallocate([
         'acquisition' => 60.0, 'market_research' => 15.0, 'product_development' => 15.0,
         'business_strategy' => 5.0, 'site_maintenance' => 5.0,
-    ], 'acquisition underperformed its allocation; testing reallocation');
+    ], 'acquisition underperformed its weight; testing reallocation');
     $reallocated = $areas->find('acquisition');
-    $check((float) $reallocated['allocation_percent'] === 60.0, 'reallocate() actually persists the new percentage');
-    $check($reallocated['last_reallocation_rationale'] === 'acquisition underperformed its allocation; testing reallocation', 'reallocate() persists its own rationale');
+    $check((float) $reallocated['weight_percent'] === 60.0, 'reallocate() actually persists the new weight');
+    $check($reallocated['last_reallocation_rationale'] === 'acquisition underperformed its weight; testing reallocation', 'reallocate() persists its own rationale');
     $check($reallocated['last_reallocated_at'] !== null, 'reallocate() stamps when it happened');
 
-    // Restore a known allocation for the budget arithmetic below, independent of the above reallocation test.
+    // Restore the owner's known weights for the SWRR tests below, independent of the above reallocation test.
     $areas->reallocate([
-        'acquisition' => 40.0, 'market_research' => 20.0, 'product_development' => 20.0,
-        'business_strategy' => 10.0, 'site_maintenance' => 10.0,
-    ], 'reset for budget arithmetic test');
+        'acquisition' => 45.0, 'market_research' => 20.0, 'product_development' => 20.0,
+        'business_strategy' => 10.0, 'site_maintenance' => 5.0,
+    ], 'reset for SWRR scheduling test');
+    $pdo->prepare('UPDATE functional_areas SET current_weight = 0')->execute();
 
-    // --- 4. FunctionalAreaBudget: this area's own share of today's budget, minus what it has already spent ---
-    $settings->set('ai_daily_budget_cents', '1000'); // $10.00/day
-    $acquisitionArea = $areas->find('acquisition'); // 40% => 400 cents
-    $check(abs($budget->remainingTodayCents($acquisitionArea) - 400.0) < 0.0001, 'an area with nothing spent today has its full allocated share remaining');
+    // --- 4. FunctionalAreaRepository::applySwrrRound(): Smooth Weighted Round Robin, proven
+    // exact against the real SQL-backed implementation, the same algorithm and the same
+    // properties already verified by direct simulation while designing this (10,000 rounds,
+    // see Issue #81's plan) -- here at a smaller, test-speed round count. ---
+    $allFive = ['acquisition', 'market_research', 'product_development', 'business_strategy', 'site_maintenance'];
+    $selections = array_fill_keys($allFive, 0);
+    for ($round = 0; $round < 500; $round++) {
+        $winner = $areas->applySwrrRound($allFive);
+        $selections[$winner]++;
+    }
+    // 500 rounds = 5 exact cycles of the 45/20/20/10/5 weights (which sum to 100), so SWRR's
+    // known exactness holds without any tolerance band.
+    $check($selections['acquisition'] === 225, 'SWRR selects acquisition exactly 45% of continuously-backlogged rounds (225/500)');
+    $check($selections['market_research'] === 100, 'SWRR selects market_research exactly 20% of continuously-backlogged rounds (100/500)');
+    $check($selections['product_development'] === 100, 'SWRR selects product_development exactly 20% of continuously-backlogged rounds (100/500)');
+    $check($selections['business_strategy'] === 50, 'SWRR selects business_strategy exactly 10% of continuously-backlogged rounds (50/500)');
+    $check($selections['site_maintenance'] === 25, 'SWRR selects site_maintenance exactly 5% of continuously-backlogged rounds (25/500)');
+
+    // --- 4b. Idle redistribution: once business_strategy and site_maintenance are excluded
+    // from the backlogged set, the remaining three settle into their exactly renormalized
+    // shares (45:20:20 renormalized to sum to 100), never still reserving a share for an area
+    // this round never even offered. ---
+    $pdo->prepare('UPDATE functional_areas SET current_weight = 0')->execute();
+    $threeOnly = ['acquisition', 'market_research', 'product_development'];
+    $threeSelections = array_fill_keys($threeOnly, 0);
+    for ($round = 0; $round < 850; $round++) {
+        $winner = $areas->applySwrrRound($threeOnly);
+        $threeSelections[$winner]++;
+    }
+    // acquisition:market_research:product_development weights are 45:20:20 = 9:4:4 in lowest
+    // terms (sum 17); 850 = 17 * 50, so the exact ratio holds with no tolerance band.
+    $check($threeSelections['acquisition'] === 450, 'idle redistribution: acquisition settles into exactly its renormalized 9/17 share (450/850)');
+    $check($threeSelections['market_research'] === 200, 'idle redistribution: market_research settles into exactly its renormalized 4/17 share (200/850)');
+    $check($threeSelections['product_development'] === 200, 'idle redistribution: product_development settles into exactly its renormalized 4/17 share (200/850)');
+
+    // --- 4c. A single backlogged area wins every round it is offered in, regardless of weight
+    // -- the mechanism issue #81 explicitly asked to be demonstrated: unused capacity actually
+    // flows to the one area with real eligible work rather than sitting idle. ---
+    $pdo->prepare('UPDATE functional_areas SET current_weight = 0')->execute();
+    for ($round = 0; $round < 20; $round++) {
+        $check($areas->applySwrrRound(['site_maintenance']) === 'site_maintenance', 'the only backlogged area wins every single round it is offered in, however small its own weight');
+    }
+
+    // --- 4d. FunctionalAreaScheduler::pickCycles(): the real five container handlers, workload-
+    // driven. In this test's otherwise-empty fixtures, acquisition/product_development/
+    // site_maintenance all correctly report hasBacklog() === false (nothing in their own real
+    // tables), while market_research and business_strategy are unconditionally true (Issue
+    // #81's "autonomous work origination" requirement) -- so with every area unblocked,
+    // exactly those two compete for the tick's cycles. ---
+    $pdo->prepare('UPDATE functional_areas SET current_weight = 0, consecutive_failure_count = 0, last_failure_reason = NULL')->execute();
+    $handlersByAreaKey = [
+        'acquisition' => $app->container()->get(AcquisitionReasoningHandler::class),
+        'market_research' => $app->container()->get(MarketResearchReasoningHandler::class),
+        'product_development' => $app->container()->get(ProductDevelopmentReasoningHandler::class),
+        'site_maintenance' => $app->container()->get(SiteMaintenanceReasoningHandler::class),
+        'business_strategy' => $app->container()->get(BusinessStrategyReasoningHandler::class),
+    ];
+    $picks = $scheduler->pickCycles($handlersByAreaKey);
+    $check(count($picks) === FunctionalAreaScheduler::MAX_CYCLES_PER_TICK, 'pickCycles() fills up to MAX_CYCLES_PER_TICK when at least one area has real backlog');
+    $check(array_diff($picks, ['market_research', 'business_strategy']) === [], 'pickCycles() only ever picks an area that actually reports hasBacklog() === true');
+
+    // --- 4e. A single functional area with sufficient eligible work consumes all of this
+    // tick's available scheduling capacity when every other area is idle -- blocking
+    // business_strategy (the other unconditionally-true area) leaves market_research the only
+    // eligible area, and it is picked every single cycle, never left idle while capacity goes
+    // unused. ---
+    $areas->block('business_strategy', 3, 'test: force-block to isolate market_research');
+    $soleHandler = ['market_research' => $handlersByAreaKey['market_research']];
+    $solePicks = $scheduler->pickCycles($soleHandler);
+    $check(
+        $solePicks === array_fill(0, FunctionalAreaScheduler::MAX_CYCLES_PER_TICK, 'market_research'),
+        'a single area with sufficient eligible work consumes every cycle of this tick\'s capacity when it is the only one offered',
+    );
 
     // --- 5. AgentService::act() with a functionalArea tag actually persists functional_area and model_tier ---
     $tier = static fn (bool $enabled, string $provider = '', string $name = '') => [

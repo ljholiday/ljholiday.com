@@ -10,6 +10,7 @@ use LjHoliday\App\Business\CommunityRepository;
 use LjHoliday\App\Business\DiscoveryRepository;
 use LjHoliday\App\Business\ReferralRepository;
 use LjHoliday\App\Business\SocialAccountRepository;
+use LjHoliday\App\Business\SocialConversationRepository;
 
 /**
  * Customer acquisition: the business's largest functional allocation, judging connected-account
@@ -25,9 +26,7 @@ final class AcquisitionReasoningHandler extends FunctionalAreaReasoningHandler
         \LjHoliday\App\Agent\ObjectiveRepository $objectives,
         \LjHoliday\App\Agent\AgentProposalRepository $proposals,
         \LjHoliday\App\Agent\AgentService $agent,
-        \LjHoliday\App\Tasks\TaskQueue $queue,
         \LjHoliday\App\Business\ActivityLog $activity,
-        \LjHoliday\App\Agent\FunctionalAreaBudget $budget,
         \LjHoliday\App\Agent\AgentReasoningGuard $guard,
         private readonly BusinessRepository $businesses,
         private readonly SocialAccountRepository $socialAccounts,
@@ -35,13 +34,21 @@ final class AcquisitionReasoningHandler extends FunctionalAreaReasoningHandler
         private readonly CampaignRepository $campaigns,
         private readonly CommunityRepository $communities,
         private readonly ReferralRepository $referrals,
+        private readonly SocialConversationRepository $conversations,
     ) {
-        parent::__construct($areas, $objectives, $proposals, $agent, $queue, $activity, $budget, $guard);
+        parent::__construct($areas, $objectives, $proposals, $agent, $activity, $guard);
     }
 
     public function areaKey(): string
     {
         return 'acquisition';
+    }
+
+    public function hasBacklog(): bool
+    {
+        return $this->discoveries->existsPromisingUntouched()
+            || $this->conversations->existsAwaitingReply()
+            || $this->campaigns->existsActive();
     }
 
     public function allowedActions(): array

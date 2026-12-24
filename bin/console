@@ -26,12 +26,8 @@ use LjHoliday\App\Database\Migrator;
 use LjHoliday\App\Tasks\Dispatcher;
 use LjHoliday\App\Commerce\ShelfpressReconciliationService;
 use LjHoliday\App\Commerce\StripeGateway;
-use LjHoliday\App\Tasks\Handlers\AcquisitionReasoningHandler;
-use LjHoliday\App\Tasks\Handlers\BusinessStrategyReasoningHandler;
+use LjHoliday\App\Tasks\Handlers\FunctionalAreaSchedulerHandler;
 use LjHoliday\App\Tasks\Handlers\IngestMailHandler;
-use LjHoliday\App\Tasks\Handlers\MarketResearchReasoningHandler;
-use LjHoliday\App\Tasks\Handlers\ProductDevelopmentReasoningHandler;
-use LjHoliday\App\Tasks\Handlers\SiteMaintenanceReasoningHandler;
 use LjHoliday\App\Tasks\Handlers\OwnerNotificationDailyHandler;
 use LjHoliday\App\Tasks\Handlers\OwnerNotificationImmediateHandler;
 use LjHoliday\App\Tasks\Handlers\OwnerNotificationSixHourlyHandler;
@@ -541,11 +537,7 @@ $commands = [
             $app->container()->get(ReconcileOrdersHandler::class),
             $app->container()->get(SendOutboundMailHandler::class),
             $app->container()->get(IngestMailHandler::class),
-            $app->container()->get(AcquisitionReasoningHandler::class),
-            $app->container()->get(MarketResearchReasoningHandler::class),
-            $app->container()->get(ProductDevelopmentReasoningHandler::class),
-            $app->container()->get(SiteMaintenanceReasoningHandler::class),
-            $app->container()->get(BusinessStrategyReasoningHandler::class),
+            $app->container()->get(FunctionalAreaSchedulerHandler::class),
             $app->container()->get(ReconcileShelfpressHandler::class),
             $app->container()->get(\LjHoliday\App\Tasks\Handlers\ReconcileProvenanceDisclosureHandler::class),
             $app->container()->get(OwnerNotificationImmediateHandler::class),

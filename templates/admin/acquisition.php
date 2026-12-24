@@ -32,14 +32,16 @@
 
         <h3>Functions</h3>
         <table>
-            <thead><tr><th>Function</th><th>Allocation</th><th>Today: spend / share</th><th>Today calls</th><th>All-time spend</th><th>All-time calls</th><th>Status</th></tr></thead>
+            <thead><tr><th>Function</th><th>Weight</th><th>Today spend</th><th>Today calls</th><th>Today tokens</th><th>Today duration</th><th>All-time spend</th><th>All-time calls</th><th>Status</th></tr></thead>
             <tbody>
                 <?php foreach ($acquisition['functions'] as $function): ?>
                     <tr>
                         <td><?= htmlspecialchars($function['label']) ?></td>
-                        <td><?= number_format($function['allocation_percent'], 1) ?>%</td>
-                        <td>$<?= number_format($function['today_cost_cents'] / 100, 4) ?> / $<?= number_format($function['today_share_cents'] / 100, 2) ?></td>
+                        <td><?= number_format($function['weight_percent'], 1) ?>%</td>
+                        <td>$<?= number_format($function['today_cost_cents'] / 100, 4) ?></td>
                         <td><?= (int) $function['today_calls'] ?></td>
+                        <td><?= (int) $function['today_tokens'] ?></td>
+                        <td><?= number_format($function['today_duration_ms'] / 1000, 1) ?>s</td>
                         <td>$<?= number_format($function['all_time_cost_cents'] / 100, 4) ?></td>
                         <td><?= (int) $function['all_time_calls'] ?></td>
                         <td>
@@ -58,13 +60,15 @@
 
         <h3>Model tiers</h3>
         <table>
-            <thead><tr><th>Tier</th><th>Today spend</th><th>Today calls</th><th>All-time spend</th><th>All-time calls</th><th>All-time failures</th></tr></thead>
+            <thead><tr><th>Tier</th><th>Today spend</th><th>Today calls</th><th>Today tokens</th><th>Today duration</th><th>All-time spend</th><th>All-time calls</th><th>All-time failures</th></tr></thead>
             <tbody>
                 <?php foreach ($acquisition['model_tiers']['tiers'] as $tier): ?>
                     <tr>
                         <td><?= htmlspecialchars($tier['tier']) ?></td>
                         <td>$<?= number_format($tier['today_cost_cents'] / 100, 4) ?></td>
                         <td><?= (int) $tier['today_calls'] ?></td>
+                        <td><?= (int) $tier['today_tokens'] ?></td>
+                        <td><?= number_format($tier['today_duration_ms'] / 1000, 1) ?>s</td>
                         <td>$<?= number_format($tier['all_time_cost_cents'] / 100, 4) ?></td>
                         <td><?= (int) $tier['all_time_calls'] ?></td>
                         <td><?= (int) $tier['all_time_failed_calls'] ?></td>

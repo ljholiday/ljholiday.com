@@ -22,21 +22,24 @@ final class SiteMaintenanceReasoningHandler extends FunctionalAreaReasoningHandl
         \LjHoliday\App\Agent\ObjectiveRepository $objectives,
         \LjHoliday\App\Agent\AgentProposalRepository $proposals,
         \LjHoliday\App\Agent\AgentService $agent,
-        \LjHoliday\App\Tasks\TaskQueue $queue,
         \LjHoliday\App\Business\ActivityLog $activity,
-        \LjHoliday\App\Agent\FunctionalAreaBudget $budget,
         \LjHoliday\App\Agent\AgentReasoningGuard $guard,
         private readonly SiteRepository $sites,
         private readonly WebsiteInspectionRepository $inspections,
         private readonly PageViewRepository $pageViews,
         private readonly ProductRepository $products,
     ) {
-        parent::__construct($areas, $objectives, $proposals, $agent, $queue, $activity, $budget, $guard);
+        parent::__construct($areas, $objectives, $proposals, $agent, $activity, $guard);
     }
 
     public function areaKey(): string
     {
         return 'site_maintenance';
+    }
+
+    public function hasBacklog(): bool
+    {
+        return $this->inspections->recentUnreviewed(1) !== [];
     }
 
     public function allowedActions(): array

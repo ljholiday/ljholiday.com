@@ -13,11 +13,12 @@ use LjHoliday\App\Business\ProductRepository;
 
 /**
  * Business strategy: the function that sets and revises the objectives every other area reads,
- * routes a genuine capability gap to engineering, and -- through reallocate_resources -- is the
- * only one permitted to change how much of the daily AI budget each of the other four areas
- * gets, based on their own real spend-vs-outcome data, not a fixed formula. The lowest-trust
- * surface of the five in one sense (it can move money between the others) and the smallest in
- * another (10% of the budget), reasoning least often and with the broadest view.
+ * routes a genuine capability gap to engineering, and -- through reallocate_resources -- is
+ * the only one permitted to change each of the other four areas' own scheduling weight
+ * (Issue #81: a relative share of FunctionalAreaScheduler's workload-driven turns, not a
+ * dollar budget), based on their own real spend/token/duration-vs-outcome data, not a fixed
+ * formula. The lowest-trust surface of the five in one sense (it can reweight the others) and
+ * the smallest in another (10% of the weight), reasoning least often and with the broadest view.
  */
 final class BusinessStrategyReasoningHandler extends FunctionalAreaReasoningHandler
 {
@@ -26,9 +27,7 @@ final class BusinessStrategyReasoningHandler extends FunctionalAreaReasoningHand
         \LjHoliday\App\Agent\ObjectiveRepository $objectives,
         \LjHoliday\App\Agent\AgentProposalRepository $proposals,
         \LjHoliday\App\Agent\AgentService $agent,
-        \LjHoliday\App\Tasks\TaskQueue $queue,
         \LjHoliday\App\Business\ActivityLog $activity,
-        \LjHoliday\App\Agent\FunctionalAreaBudget $budget,
         \LjHoliday\App\Agent\AgentReasoningGuard $guard,
         private readonly EngineeringTicketRepository $engineeringTickets,
         private readonly OpportunityRepository $opportunities,
@@ -37,12 +36,23 @@ final class BusinessStrategyReasoningHandler extends FunctionalAreaReasoningHand
         private readonly FunctionalAreaMetricsService $metrics,
         private readonly DiscoveryRepository $discoveries,
     ) {
-        parent::__construct($areas, $objectives, $proposals, $agent, $queue, $activity, $budget, $guard);
+        parent::__construct($areas, $objectives, $proposals, $agent, $activity, $guard);
     }
 
     public function areaKey(): string
     {
         return 'business_strategy';
+    }
+
+    /**
+     * Unconditionally true, same reasoning as MarketResearchReasoningHandler::hasBacklog():
+     * there is always something strategic to check (objectives, engineering gaps,
+     * spend-vs-outcome across the other four areas). This area's own weight (10%), not
+     * backlog scarcity, is what paces how often it actually reasons.
+     */
+    public function hasBacklog(): bool
+    {
+        return true;
     }
 
     public function allowedActions(): array
@@ -91,7 +101,7 @@ final class BusinessStrategyReasoningHandler extends FunctionalAreaReasoningHand
                 static fn (array $a): array => [
                     'area_key' => $a['area_key'],
                     'label' => $a['label'],
-                    'allocation_percent' => (float) $a['allocation_percent'],
+                    'weight_percent' => (float) $a['weight_percent'],
                     'consecutive_failure_count' => (int) $a['consecutive_failure_count'],
                     'last_failure_reason' => $a['last_failure_reason'],
                     'last_reallocated_at' => $a['last_reallocated_at'],
@@ -100,6 +110,13 @@ final class BusinessStrategyReasoningHandler extends FunctionalAreaReasoningHand
                     'all_time_cost_cents' => $areaBreakdown[$a['area_key']]['all_time_cost_cents'] ?? 0.0,
                     'today_calls' => $areaBreakdown[$a['area_key']]['today_calls'] ?? 0,
                     'all_time_calls' => $areaBreakdown[$a['area_key']]['all_time_calls'] ?? 0,
+                    // Issue #81's measured-effort figures, independent of expenditure: still
+                    // real and non-zero for an area whose calls settle near $0 (the in_house
+                    // tier in particular).
+                    'today_tokens' => $areaBreakdown[$a['area_key']]['today_tokens'] ?? 0,
+                    'all_time_tokens' => $areaBreakdown[$a['area_key']]['all_time_tokens'] ?? 0,
+                    'today_duration_ms' => $areaBreakdown[$a['area_key']]['today_duration_ms'] ?? 0,
+                    'all_time_duration_ms' => $areaBreakdown[$a['area_key']]['all_time_duration_ms'] ?? 0,
                 ],
                 $this->areas->all(),
             ),
@@ -115,6 +132,10 @@ final class BusinessStrategyReasoningHandler extends FunctionalAreaReasoningHand
                     'today_calls' => $tierBreakdown[$tier]['today_calls'] ?? 0,
                     'all_time_calls' => $tierBreakdown[$tier]['all_time_calls'] ?? 0,
                     'all_time_failed_calls' => $tierBreakdown[$tier]['all_time_failed_calls'] ?? 0,
+                    'today_tokens' => $tierBreakdown[$tier]['today_tokens'] ?? 0,
+                    'all_time_tokens' => $tierBreakdown[$tier]['all_time_tokens'] ?? 0,
+                    'today_duration_ms' => $tierBreakdown[$tier]['today_duration_ms'] ?? 0,
+                    'all_time_duration_ms' => $tierBreakdown[$tier]['all_time_duration_ms'] ?? 0,
                 ],
                 array_map(static fn (\LjHoliday\App\Agent\ModelTier $t): string => $t->key(), \LjHoliday\App\Agent\ModelTier::cases()),
             ),
@@ -154,30 +175,33 @@ final class BusinessStrategyReasoningHandler extends FunctionalAreaReasoningHand
     {
         return 'You are this business\'s strategy function, acting independently of customer '
             . 'acquisition, market research, product development and site maintenance, which '
-            . 'each reason on their own separate schedule against their own share of the daily '
-            . 'AI budget. Take the single next bounded action that sets direction for the whole '
-            . 'business, using functional_areas\' own real spend-vs-call-count history, not '
-            . 'impression. set_objective creates, revises or closes what every other area reads '
-            . 'as active_objectives -- mark one completed or blocked once it genuinely is, using '
-            . 'objective_progress\'s own real opportunity/product lifecycle for that objective '
-            . '(a product_status of retired with real product_revenue_cents is a completed run), '
-            . 'never a guess about work the other areas have not yet reported through it. '
-            . 'reallocate_resources changes every area\'s allocation_percent at once (they must '
-            . 'sum to exactly 100) with a real rationale grounded in functional_areas\' own data '
-            . '-- an area with a repeated consecutive_failure_count or that is clearly spending '
-            . 'its share without producing anything is a reason to reduce it; one that is '
-            . 'producing results worth more attention is a reason to grow it. '
-            . 'model_tier_performance and discovery_triage are a second, independent lens on the '
-            . 'same spend -- which model class, not which function -- and a near-zero '
+            . 'each reason on their own schedule, driven by their own real workload and their '
+            . 'own weight_percent share of FunctionalAreaScheduler\'s turns -- never a fixed '
+            . 'daily dollar budget any more. Take the single next bounded action that sets '
+            . 'direction for the whole business, using functional_areas\' own real '
+            . 'spend/token/duration-vs-call-count history, not impression. set_objective '
+            . 'creates, revises or closes what every other area reads as active_objectives -- '
+            . 'mark one completed or blocked once it genuinely is, using objective_progress\'s '
+            . 'own real opportunity/product lifecycle for that objective (a product_status of '
+            . 'retired with real product_revenue_cents is a completed run), never a guess about '
+            . 'work the other areas have not yet reported through it. reallocate_resources '
+            . 'changes every area\'s own weight_percent at once (they must sum to exactly 100) '
+            . 'with a real rationale grounded in functional_areas\' own data -- an area with a '
+            . 'repeated consecutive_failure_count, or that is clearly spending or computing '
+            . 'without producing anything, is a reason to reduce its weight; one producing '
+            . 'results worth more attention is a reason to grow it, since a higher weight means '
+            . 'it wins more of FunctionalAreaScheduler\'s turns, not a bigger budget. '
+            . 'model_tier_performance and discovery_triage are a second, independent lens on '
+            . 'the same effort -- which model class, not which function -- and a near-zero '
             . 'promising_escalated_to_frontier against many promising verdicts means the cheap '
-            . 'tier\'s own triage judgment is miscalibrated, worth a report_technical_limitation '
-            . 'rather than a reallocation, since no allocation_percent change fixes a bad '
-            . 'classifier. commercial_funnel is the whole business\'s real outcome -- discoveries, '
-            . 'conversations, completed acquisition attempts, product visitors, checkout starts, '
-            . 'sales and net_profit_cents -- the actual measure of whether the current allocation '
-            . 'is working, not the spend figures alone. Do not reallocate on a whim with no '
-            . 'evidence behind it; this is the one action in the whole business that moves money '
-            . 'between every other function, not just this one\'s own budget. '
+            . 'or in_house tier\'s own triage judgment is miscalibrated, worth a '
+            . 'report_technical_limitation rather than a reallocation, since no weight_percent '
+            . 'change fixes a bad classifier. commercial_funnel is the whole business\'s real '
+            . 'outcome -- discoveries, conversations, completed acquisition attempts, product '
+            . 'visitors, checkout starts, sales and net_profit_cents -- the actual measure of '
+            . 'whether the current weighting is working, not the spend or token figures alone. '
+            . 'Do not reallocate on a whim with no evidence behind it; this is the one action in '
+            . 'the whole business that changes how every other function\'s own turns are weighted. '
             . 'report_technical_limitation routes a genuine capability gap (not a commercial '
             . 'choice) to engineering -- check engineering_tickets.open before repeating a report '
             . 'already on file, and recently_resolved for a capability that may now exist. If '

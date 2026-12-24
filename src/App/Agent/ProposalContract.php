@@ -154,9 +154,10 @@ final class ProposalContract
             'reallocate_resources' => 'reallocate_resources {"percentages": {"acquisition": '
                 . 'number, "market_research": number, "product_development": number, '
                 . '"business_strategy": number, "site_maintenance": number}, "rationale": '
-                . 'string} -- changes every functional area\'s own share of the daily AI budget '
-                . 'at once; the five percentages must sum to exactly 100, and rationale must be '
-                . 'grounded in real spend-vs-outcome data, never a guess',
+                . 'string} -- changes every functional area\'s own scheduling weight at once (a '
+                . 'relative share of the scheduler\'s workload-driven turns, never a dollar '
+                . 'budget); the five percentages must sum to exactly 100, and rationale must be '
+                . 'grounded in real spend/effort-vs-outcome data, never a guess',
             'triage_discovery' => 'triage_discovery {"discovery_id": number, "verdict": '
                 . '"promising"|"discarded"} -- the one action this cheap-tier classification '
                 . 'pass may take: judging only whether a single discovery\'s own expressed_problem '

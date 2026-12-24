@@ -176,4 +176,14 @@ final class DiscoveryRepository
 
         return $statement->fetchAll();
     }
+
+    /** Across every business: is there at least one discovery already triaged promising that acquisition has not yet acted on? Issue #81's hasBacklog() signal -- deliberately cheap, no row data needed, just whether any exists. */
+    public function existsPromisingUntouched(): bool
+    {
+        $exists = $this->db->query(
+            "SELECT 1 FROM discoveries WHERE triage_status = 'promising' AND status = 'new' LIMIT 1",
+        )->fetchColumn();
+
+        return $exists !== false;
+    }
 }

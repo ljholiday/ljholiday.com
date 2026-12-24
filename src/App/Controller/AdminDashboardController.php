@@ -305,25 +305,34 @@ final class AdminDashboardController
         ];
     }
 
-    /** Each functional area's own allocation against its own real spend and call history today. */
+    /**
+     * Each functional area's own scheduling weight (Issue #81: a share of
+     * FunctionalAreaScheduler's workload-driven turns, not a daily dollar sub-budget) against
+     * its own real spend, token and duration history -- duration and tokens are measured
+     * effort, independent of expenditure, so an area whose calls settle near $0 (the in_house
+     * tier) still shows real, non-zero work here.
+     */
     private function functionsData(): array
     {
         $areaBreakdown = $this->proposals->areaBreakdown();
-        $dailyBudgetCents = (float) $this->settings->get('ai_daily_budget_cents', '0');
+        $empty = ['today_cost_cents' => 0.0, 'all_time_cost_cents' => 0.0, 'today_calls' => 0, 'all_time_calls' => 0, 'today_tokens' => 0, 'all_time_tokens' => 0, 'today_duration_ms' => 0, 'all_time_duration_ms' => 0];
 
         return array_map(
-            static function (array $area) use ($areaBreakdown, $dailyBudgetCents): array {
-                $breakdown = $areaBreakdown[$area['area_key']] ?? ['today_cost_cents' => 0.0, 'all_time_cost_cents' => 0.0, 'today_calls' => 0, 'all_time_calls' => 0];
+            static function (array $area) use ($areaBreakdown, $empty): array {
+                $breakdown = $areaBreakdown[$area['area_key']] ?? $empty;
 
                 return [
                     'area_key' => $area['area_key'],
                     'label' => $area['label'],
-                    'allocation_percent' => (float) $area['allocation_percent'],
-                    'today_share_cents' => $dailyBudgetCents * ((float) $area['allocation_percent'] / 100.0),
+                    'weight_percent' => (float) $area['weight_percent'],
                     'today_cost_cents' => $breakdown['today_cost_cents'],
                     'all_time_cost_cents' => $breakdown['all_time_cost_cents'],
                     'today_calls' => $breakdown['today_calls'],
                     'all_time_calls' => $breakdown['all_time_calls'],
+                    'today_tokens' => $breakdown['today_tokens'],
+                    'all_time_tokens' => $breakdown['all_time_tokens'],
+                    'today_duration_ms' => $breakdown['today_duration_ms'],
+                    'all_time_duration_ms' => $breakdown['all_time_duration_ms'],
                     'consecutive_failure_count' => (int) $area['consecutive_failure_count'],
                     'last_failure_reason' => $area['last_failure_reason'],
                 ];
@@ -340,7 +349,10 @@ final class AdminDashboardController
 
         $tiers = array_map(
             static function (\LjHoliday\App\Agent\ModelTier $tier) use ($tierBreakdown): array {
-                $breakdown = $tierBreakdown[$tier->key()] ?? ['today_cost_cents' => 0.0, 'all_time_cost_cents' => 0.0, 'today_calls' => 0, 'all_time_calls' => 0, 'all_time_failed_calls' => 0];
+                $breakdown = $tierBreakdown[$tier->key()] ?? [
+                    'today_cost_cents' => 0.0, 'all_time_cost_cents' => 0.0, 'today_calls' => 0, 'all_time_calls' => 0, 'all_time_failed_calls' => 0,
+                    'today_tokens' => 0, 'all_time_tokens' => 0, 'today_duration_ms' => 0, 'all_time_duration_ms' => 0,
+                ];
 
                 return [
                     'tier' => $tier->key(),
@@ -349,6 +361,12 @@ final class AdminDashboardController
                     'today_calls' => $breakdown['today_calls'],
                     'all_time_calls' => $breakdown['all_time_calls'],
                     'all_time_failed_calls' => $breakdown['all_time_failed_calls'],
+                    // Issue #81: real effort, independent of expenditure -- the in_house tier
+                    // settles at $0 but still does real, measurable work here.
+                    'today_tokens' => $breakdown['today_tokens'],
+                    'all_time_tokens' => $breakdown['all_time_tokens'],
+                    'today_duration_ms' => $breakdown['today_duration_ms'],
+                    'all_time_duration_ms' => $breakdown['all_time_duration_ms'],
                 ];
             },
             \LjHoliday\App\Agent\ModelTier::cases(),

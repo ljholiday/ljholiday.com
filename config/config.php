@@ -115,6 +115,16 @@ return [
         'ollama' => [
             'url' => rtrim((string) $env('OLLAMA_URL', 'http://127.0.0.1:11434'), '/'),
         ],
+        // Issue #81: the in_house tier's "integrate Ollama" provider, backed by
+        // lonnholiday.com's shared inference resource registry rather than a direct local
+        // Ollama call -- LJHoliday is one authorized consumer of a resource it has no
+        // ownership of, identified only by its own bearer token.
+        'inference_registry' => [
+            'url' => rtrim((string) $env('INFERENCE_REGISTRY_URL', ''), '/'),
+            'token' => $env('INFERENCE_REGISTRY_TOKEN', ''),
+            'claim_timeout_seconds' => (int) $env('INFERENCE_REGISTRY_CLAIM_TIMEOUT_SECONDS', '15'),
+            'result_timeout_seconds' => (int) $env('INFERENCE_REGISTRY_RESULT_TIMEOUT_SECONDS', '90'),
+        ],
         'tiers' => [
             'frontier' => ljholiday_model_tier_config('FRONTIER', true),
             'cheap' => ljholiday_model_tier_config('CHEAP', false),

@@ -74,7 +74,9 @@ final class OpenAiProvider implements AiProvider
             CURLOPT_CONNECTTIMEOUT => 10,
             CURLOPT_TIMEOUT => (int) $this->config['timeout_seconds'],
         ]);
+        $callStartedAt = hrtime(true);
         $raw = curl_exec($curl);
+        $durationMs = (int) ((hrtime(true) - $callStartedAt) / 1_000_000);
         $status = curl_getinfo($curl, CURLINFO_HTTP_CODE);
         $error = curl_error($curl);
         curl_close($curl);
@@ -132,6 +134,7 @@ final class OpenAiProvider implements AiProvider
             'completion_tokens' => $outputTokens,
             'cached_tokens' => $cachedInputTokens,
             'cost_cents' => $costCents,
+            'duration_ms' => $durationMs,
         ];
     }
 

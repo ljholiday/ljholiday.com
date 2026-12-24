@@ -6,8 +6,6 @@ namespace LjHoliday\App\Tasks\Handlers;
 
 use DomainException;
 use LjHoliday\App\Agent\AgentService;
-use LjHoliday\App\Agent\FunctionalAreaBudget;
-use LjHoliday\App\Agent\FunctionalAreaRepository;
 use LjHoliday\App\Agent\ModelRouter;
 use LjHoliday\App\Agent\ModelTier;
 use LjHoliday\App\Business\DiscoveryRepository;
@@ -15,16 +13,18 @@ use LjHoliday\App\Tasks\TaskQueue;
 use LjHoliday\App\Tasks\TaskHandler;
 
 /**
- * Hourly cheap-tier classification pass over discoveries still awaiting triage: a single,
- * narrow judgment -- promising or discarded -- cheap enough to run on every new discovery
- * before frontier's own, far more expensive evaluate_discovery ever sees it. Routed through
- * AgentService::act() exactly like every other proposal, so suspension, budget reservation and
- * acquisition's own functional-area allocation (this is still acquisition's own work, simply
- * on the cheap tier) all apply unchanged; the only thing specific to this handler is checking
- * ModelRouter::isDirectlyConfigured() first, so a cheap tier that is not actually configured
- * skips this sweep entirely -- discoveries stay triage_status=pending, picked up once it
- * genuinely is configured -- rather than ever letting a bulk classification workload ride
- * clientFor()'s own resilience fallback and get billed at frontier rates.
+ * Hourly classification pass over discoveries still awaiting triage: a single, narrow
+ * judgment -- promising or discarded -- cheap enough to run on every new discovery before
+ * frontier's own, far more expensive evaluate_discovery ever sees it. Routed through
+ * AgentService::actWithFallback() with tier chain [InHouse, Cheap] (Issue #81's
+ * task-suitability routing): the in-house tier, opportunistic and free when the laptop worker
+ * is online, is tried first since this exact narrow single-label shape is what it was
+ * empirically verified suitable for; cheap is the fallback when it is not configured or no
+ * worker is available right now. Deliberately no Frontier arm at all, so a bulk classification
+ * workload can never ride a fallback chain up to frontier rates. Routed through
+ * AgentService exactly like every other proposal, so suspension and both global budget
+ * ceilings apply unchanged; acquisition's own eligibility for a turn is governed by
+ * FunctionalAreaScheduler's weighted workload scheduling, not a per-area dollar ceiling.
  */
 final class DiscoveryTriageHandler implements TaskHandler
 {
@@ -35,8 +35,6 @@ final class DiscoveryTriageHandler implements TaskHandler
         private readonly DiscoveryRepository $discoveries,
         private readonly AgentService $agent,
         private readonly ModelRouter $router,
-        private readonly FunctionalAreaRepository $areas,
-        private readonly FunctionalAreaBudget $budget,
         private readonly TaskQueue $queue,
     ) {
     }
@@ -57,12 +55,7 @@ final class DiscoveryTriageHandler implements TaskHandler
 
     private function triageBatch(): void
     {
-        if (!$this->router->isDirectlyConfigured(ModelTier::Cheap)) {
-            return;
-        }
-
-        $area = $this->areas->find('acquisition');
-        if ($area === null || $this->budget->remainingTodayCents($area) <= 0) {
+        if (!$this->router->isDirectlyConfigured(ModelTier::InHouse) && !$this->router->isDirectlyConfigured(ModelTier::Cheap)) {
             return;
         }
 
@@ -75,11 +68,11 @@ final class DiscoveryTriageHandler implements TaskHandler
             ];
 
             try {
-                $this->agent->act(
+                $this->agent->actWithFallback(
                     $this->type(),
                     $this->promptText(),
                     $context,
-                    ModelTier::Cheap,
+                    [ModelTier::InHouse, ModelTier::Cheap],
                     functionalArea: 'acquisition',
                     allowedActions: ['triage_discovery'],
                 );

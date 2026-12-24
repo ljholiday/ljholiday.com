@@ -87,11 +87,11 @@ final class AgentProposalRepository
     }
 
     /** Settles a reservation with the real outcome: the actual cost replaces the worst-case estimate. */
-    public function settle(int $id, string $actionType, array $actionPayload, string $rationale, string $model, int $promptTokens, int $completionTokens, float $costCents, int $cachedTokens = 0): void
+    public function settle(int $id, string $actionType, array $actionPayload, string $rationale, string $model, int $promptTokens, int $completionTokens, float $costCents, int $cachedTokens = 0, int $durationMs = 0): void
     {
         $statement = $this->db->prepare(
             'UPDATE agent_proposals SET action_type = ?, action_payload = ?, rationale = ?,
-                model = ?, prompt_tokens = ?, completion_tokens = ?, cached_tokens = ?, cost_cents = ? WHERE id = ?',
+                model = ?, prompt_tokens = ?, completion_tokens = ?, cached_tokens = ?, cost_cents = ?, duration_ms = ? WHERE id = ?',
         );
         $statement->execute([
             $actionType,
@@ -102,6 +102,7 @@ final class AgentProposalRepository
             $completionTokens,
             $cachedTokens,
             $costCents,
+            $durationMs,
             $id,
         ]);
     }
@@ -276,7 +277,7 @@ final class AgentProposalRepository
         return $statement->fetchAll();
     }
 
-    /** Sum of today's settled proposal cost for one functional area, in cents -- what FunctionalAreaBudget compares against that area's own share of the daily ceiling. */
+    /** Sum of today's settled proposal cost for one functional area, in cents -- reporting only; no per-area ceiling reads this. */
     public function costTodayCentsForArea(string $areaKey): float
     {
         $statement = $this->db->prepare(
@@ -293,7 +294,11 @@ final class AgentProposalRepository
      * real spend-vs-allocation data business_strategy's own reallocate_resources decision is
      * based on, and what the admin dashboard's per-area table shows the owner.
      *
-     * @return array<string, array{today_cost_cents: float, all_time_cost_cents: float, today_calls: int, all_time_calls: int}>
+     * Also carries tokens and wall-clock duration, Issue #81's "measure computational effort
+     * independently of expenditure": a free or heavily-cached call still shows real,
+     * non-zero effort here even when cost_cents reads near zero.
+     *
+     * @return array<string, array{today_cost_cents: float, all_time_cost_cents: float, today_calls: int, all_time_calls: int, today_tokens: int, all_time_tokens: int, today_duration_ms: int, all_time_duration_ms: int}>
      */
     public function areaBreakdown(): array
     {
@@ -303,7 +308,11 @@ final class AgentProposalRepository
                 SUM(CASE WHEN status != 'proposed' AND DATE(created_at) = CURDATE() THEN cost_cents ELSE 0 END) AS today_cost_cents,
                 SUM(CASE WHEN status != 'proposed' THEN cost_cents ELSE 0 END) AS all_time_cost_cents,
                 SUM(CASE WHEN status != 'proposed' AND DATE(created_at) = CURDATE() THEN 1 ELSE 0 END) AS today_calls,
-                SUM(CASE WHEN status != 'proposed' THEN 1 ELSE 0 END) AS all_time_calls
+                SUM(CASE WHEN status != 'proposed' THEN 1 ELSE 0 END) AS all_time_calls,
+                SUM(CASE WHEN status != 'proposed' AND DATE(created_at) = CURDATE() THEN prompt_tokens + completion_tokens ELSE 0 END) AS today_tokens,
+                SUM(CASE WHEN status != 'proposed' THEN prompt_tokens + completion_tokens ELSE 0 END) AS all_time_tokens,
+                SUM(CASE WHEN status != 'proposed' AND DATE(created_at) = CURDATE() THEN duration_ms ELSE 0 END) AS today_duration_ms,
+                SUM(CASE WHEN status != 'proposed' THEN duration_ms ELSE 0 END) AS all_time_duration_ms
              FROM agent_proposals
              WHERE functional_area IS NOT NULL
              GROUP BY area",
@@ -316,6 +325,10 @@ final class AgentProposalRepository
                 'all_time_cost_cents' => (float) $row['all_time_cost_cents'],
                 'today_calls' => (int) $row['today_calls'],
                 'all_time_calls' => (int) $row['all_time_calls'],
+                'today_tokens' => (int) $row['today_tokens'],
+                'all_time_tokens' => (int) $row['all_time_tokens'],
+                'today_duration_ms' => (int) $row['today_duration_ms'],
+                'all_time_duration_ms' => (int) $row['all_time_duration_ms'],
             ];
         }
 
@@ -327,7 +340,10 @@ final class AgentProposalRepository
      * (frontier/cheap/in_house), plus, for the cheap tier specifically, how many of its calls
      * failed -- the per-tier consumption/throughput/failure reporting the owner asked for.
      *
-     * @return array<string, array{today_cost_cents: float, all_time_cost_cents: float, today_calls: int, all_time_calls: int, all_time_failed_calls: int}>
+     * Also carries tokens and wall-clock duration per tier -- the in_house tier in particular
+     * is expected to settle at cost_cents near zero while still doing real, measurable work.
+     *
+     * @return array<string, array{today_cost_cents: float, all_time_cost_cents: float, today_calls: int, all_time_calls: int, all_time_failed_calls: int, today_tokens: int, all_time_tokens: int, today_duration_ms: int, all_time_duration_ms: int}>
      */
     public function tierBreakdown(): array
     {
@@ -338,7 +354,11 @@ final class AgentProposalRepository
                 SUM(CASE WHEN status != 'proposed' THEN cost_cents ELSE 0 END) AS all_time_cost_cents,
                 SUM(CASE WHEN status != 'proposed' AND DATE(created_at) = CURDATE() THEN 1 ELSE 0 END) AS today_calls,
                 SUM(CASE WHEN status != 'proposed' THEN 1 ELSE 0 END) AS all_time_calls,
-                SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) AS all_time_failed_calls
+                SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) AS all_time_failed_calls,
+                SUM(CASE WHEN status != 'proposed' AND DATE(created_at) = CURDATE() THEN prompt_tokens + completion_tokens ELSE 0 END) AS today_tokens,
+                SUM(CASE WHEN status != 'proposed' THEN prompt_tokens + completion_tokens ELSE 0 END) AS all_time_tokens,
+                SUM(CASE WHEN status != 'proposed' AND DATE(created_at) = CURDATE() THEN duration_ms ELSE 0 END) AS today_duration_ms,
+                SUM(CASE WHEN status != 'proposed' THEN duration_ms ELSE 0 END) AS all_time_duration_ms
              FROM agent_proposals
              WHERE model_tier IS NOT NULL
              GROUP BY tier",
@@ -352,6 +372,10 @@ final class AgentProposalRepository
                 'today_calls' => (int) $row['today_calls'],
                 'all_time_calls' => (int) $row['all_time_calls'],
                 'all_time_failed_calls' => (int) $row['all_time_failed_calls'],
+                'today_tokens' => (int) $row['today_tokens'],
+                'all_time_tokens' => (int) $row['all_time_tokens'],
+                'today_duration_ms' => (int) $row['today_duration_ms'],
+                'all_time_duration_ms' => (int) $row['all_time_duration_ms'],
             ];
         }
 

@@ -77,8 +77,28 @@ final class ModelRouter
                 'cached_input_price_per_million' => $cachedInputPrice,
                 'output_price_per_million' => $outputPrice,
             ], $this->artifactGenerators),
+            'inference_registry' => $this->inferenceRegistryClient($name, $maxTokens),
             default => null,
         };
+    }
+
+    private function inferenceRegistryClient(string $name, int $maxTokens): ?AiProvider
+    {
+        $registry = (array) ($this->config['inference_registry'] ?? []);
+        $url = trim((string) ($registry['url'] ?? ''));
+        $token = trim((string) ($registry['token'] ?? ''));
+        if ($url === '' || $token === '') {
+            return null;
+        }
+
+        return new InferenceRegistryProvider([
+            'url' => $url,
+            'token' => $token,
+            'model' => $name,
+            'max_tokens' => $maxTokens,
+            'claim_timeout_seconds' => (int) ($registry['claim_timeout_seconds'] ?? 15),
+            'result_timeout_seconds' => (int) ($registry['result_timeout_seconds'] ?? 90),
+        ], $this->artifactGenerators);
     }
 
     private function anthropicClient(

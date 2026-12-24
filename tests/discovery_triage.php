@@ -3,11 +3,12 @@
 declare(strict_types=1);
 
 /**
- * Phase 13e: DiscoveryTriageHandler, the hourly cheap-tier classification pass over discoveries
- * still awaiting triage, against a real loopback fixture standing in for OpenAI -- no network
- * access, no real credential. Exercises both verdicts, the proposal's own functional_area/
- * model_tier tagging, the ModelRouter::isDirectlyConfigured() skip (never a silent fallback to
- * frontier), the functional-area budget skip, and the handler's own self-perpetuation.
+ * Phase 13e / Issue #81: DiscoveryTriageHandler, the hourly classification pass over
+ * discoveries still awaiting triage, against a real loopback fixture standing in for OpenAI --
+ * no network access, no real credential. Exercises both verdicts, the proposal's own
+ * functional_area/model_tier tagging, the actWithFallback([InHouse, Cheap]) skip when neither
+ * tier is directly configured (never a silent fallback to frontier), and the handler's own
+ * self-perpetuation.
  */
 
 $findPort = static function (): int {
@@ -60,7 +61,6 @@ $_ENV['MODEL_CHEAP_OUTPUT_PRICE_PER_MILLION'] = '0.50';
 
 use LjHoliday\App\Agent\AgentProposalRepository;
 use LjHoliday\App\Agent\AgentService;
-use LjHoliday\App\Agent\FunctionalAreaBudget;
 use LjHoliday\App\Agent\FunctionalAreaRepository;
 use LjHoliday\App\Agent\ModelRouter;
 use LjHoliday\App\Business\BusinessRepository;
@@ -181,8 +181,8 @@ try {
         'a triage proposal is tagged with the cheap model tier and the acquisition functional area',
     );
 
-    // --- ModelRouter::isDirectlyConfigured() false: the sweep skips entirely, never falling back to frontier ---
-    $createdDiscoveryIds[] = $unconfiguredId = $insertDiscovery($businessId, 'test-triage: should not be touched while cheap is unconfigured');
+    // --- Neither InHouse nor Cheap directly configured: the sweep skips entirely, never falling back to frontier ---
+    $createdDiscoveryIds[] = $unconfiguredId = $insertDiscovery($businessId, 'test-triage: should not be touched while neither tier is configured');
     $disabledRouter = new ModelRouter(
         [
             'timeout_seconds' => 30, 'output_tokens' => 512, 'image_tokens_per_image' => 1500,
@@ -197,7 +197,10 @@ try {
         ],
         $app->container()->get(\LjHoliday\App\Agent\Artifacts\ArtifactGeneratorRegistry::class),
     );
-    $check(!$disabledRouter->isDirectlyConfigured(\LjHoliday\App\Agent\ModelTier::Cheap), 'isDirectlyConfigured(Cheap) is false when the cheap tier is not enabled');
+    $check(
+        !$disabledRouter->isDirectlyConfigured(\LjHoliday\App\Agent\ModelTier::InHouse) && !$disabledRouter->isDirectlyConfigured(\LjHoliday\App\Agent\ModelTier::Cheap),
+        'isDirectlyConfigured() is false for both InHouse and Cheap when neither tier is enabled',
+    );
     $disabledAgent = new AgentService(
         $disabledRouter,
         $proposals,
@@ -207,27 +210,18 @@ try {
         $app->container()->get(\LjHoliday\App\Business\LedgerRepository::class),
         $app->container()->get(\LjHoliday\App\Business\AdministrativeExpenseRepository::class),
     );
-    $unconfiguredHandler = new DiscoveryTriageHandler($discoveries, $disabledAgent, $disabledRouter, $areas, $app->container()->get(FunctionalAreaBudget::class), $queue);
+    $unconfiguredHandler = new DiscoveryTriageHandler($discoveries, $disabledAgent, $disabledRouter, $queue);
     $unconfiguredHandler->handle([]);
-    $check($discoveries->find($unconfiguredId)['triage_status'] === 'pending', 'the sweep skips entirely while the cheap tier is not directly configured, never falling back to frontier');
-
-    // --- The acquisition area's own share of today's AI budget, once exhausted, also skips the sweep ---
-    $createdDiscoveryIds[] = $budgetExhaustedId = $insertDiscovery($businessId, 'test-triage: should not be touched once the area budget is exhausted');
-    $spentTodayForAcquisition = $proposals->costTodayCentsForArea('acquisition');
-    $settings->set('ai_daily_budget_cents', (string) ($spentTodayForAcquisition / (((float) $originalAcquisitionArea['allocation_percent']) / 100.0)));
-    $respond($proposalResponse(['action_type' => 'triage_discovery', 'action_payload' => ['discovery_id' => $budgetExhaustedId, 'verdict' => 'discarded'], 'rationale' => 'n/a']));
-    $handler->handle([]);
-    $check($discoveries->find($budgetExhaustedId)['triage_status'] === 'pending', 'the sweep skips entirely once acquisition\'s own share of today\'s AI budget is exhausted');
-    $settings->set('ai_daily_budget_cents', (string) $originalDailyBudget);
+    $check($discoveries->find($unconfiguredId)['triage_status'] === 'pending', 'the sweep skips entirely while neither InHouse nor Cheap is directly configured, never falling back to frontier');
 
     // That discovery is still pending, so this final handle() call also exercises the real
-    // container handler against it, proving the earlier skip was the budget check, not something
-    // structurally broken.
-    $respond($proposalResponse(['action_type' => 'triage_discovery', 'action_payload' => ['discovery_id' => $budgetExhaustedId, 'verdict' => 'discarded'], 'rationale' => 'n/a']));
+    // container handler against it, proving the earlier skip was the tier-configuration check,
+    // not something structurally broken.
+    $respond($proposalResponse(['action_type' => 'triage_discovery', 'action_payload' => ['discovery_id' => $unconfiguredId, 'verdict' => 'discarded'], 'rationale' => 'n/a']));
     $tasksBefore = (int) $pdo->query("SELECT COUNT(*) FROM tasks WHERE task_type = 'acquisition.discovery_triage' AND status = 'pending'")->fetchColumn();
     $handler->handle([]);
     $tasksAfter = (int) $pdo->query("SELECT COUNT(*) FROM tasks WHERE task_type = 'acquisition.discovery_triage' AND status = 'pending'")->fetchColumn();
-    $check($discoveries->find($budgetExhaustedId)['triage_status'] === 'discarded', 'once budget is restored, the same discovery is triaged normally on the next scheduled run');
+    $check($discoveries->find($unconfiguredId)['triage_status'] === 'discarded', 'once a tier is configured again, the same discovery is triaged normally on the next scheduled run');
     $check($tasksAfter > $tasksBefore, 'the triage handler re-enqueues its own next run every time it is called, same as the other self-perpetuating handlers');
 } finally {
     $cleanup();

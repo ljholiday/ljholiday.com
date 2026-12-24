@@ -160,25 +160,28 @@ try {
     $resetArea('business_strategy');
 
     $respond($truncatedResponse());
-    $blockedReasoner->handle([]);
+    $blockedReasoner->runOneCycle();
     $afterFirst = $areas->find('business_strategy');
     $check((int) $afterFirst['consecutive_failure_count'] === 1, 'the first reasoning failure records a streak of 1 without blocking the area');
+    $check($blockedReasoner->isBlocked() === false, 'isBlocked() is false after only one failure');
 
     $clearCooldown('business_strategy');
     $respond($truncatedResponse());
-    $blockedReasoner->handle([]);
+    $blockedReasoner->runOneCycle();
     $afterSecond = $areas->find('business_strategy');
     $check((int) $afterSecond['consecutive_failure_count'] === 2, 'a second consecutive failure advances the streak to 2');
+    $check($blockedReasoner->isBlocked() === false, 'isBlocked() is still false after two failures');
 
     $clearCooldown('business_strategy');
     $respond($truncatedResponse(inputTokens: 700, outputTokens: 256));
-    $blockedReasoner->handle([]);
+    $blockedReasoner->runOneCycle();
     $afterThird = $areas->find('business_strategy');
     $check((int) $afterThird['consecutive_failure_count'] === 3, 'the third consecutive reasoning failure reaches exactly a streak of 3');
     $check(
         is_string($afterThird['last_failure_reason']) && str_contains($afterThird['last_failure_reason'], 'max_tokens'),
         'the recorded failure reason names the real termination reason the provider reported',
     );
+    $check($blockedReasoner->isBlocked() === true, 'isBlocked() reports true once this area\'s own streak reaches the auto-block threshold');
 
     $blockNotification = $pdo->prepare(
         "SELECT * FROM tasks WHERE task_type = 'owner_notification.immediate' ORDER BY id DESC LIMIT 1",
@@ -213,20 +216,12 @@ try {
         $check($failedProposal['functional_area'] === 'business_strategy', 'the failed proposal is tagged with the area that produced it');
     }
 
-    // A cycle after blocking must not reconsider this area at all -- its streak and
-    // last_reasoned_at stay exactly as they were at the moment it was blocked, and no new
-    // agent_proposals row (success or failure) is produced for it.
-    $proposalCountBeforeRetry = (int) $pdo->query("SELECT COUNT(*) FROM agent_proposals WHERE task_type = '{$blockedTaskType}'")->fetchColumn();
-    $clearCooldown('business_strategy');
-    $respond($okResponse(['action_type' => 'note', 'action_payload' => ['summary' => 'should never be reached'], 'rationale' => 'n/a']));
-    $blockedReasoner->handle([]);
-    $afterBlockedAgain = $areas->find('business_strategy');
-    $proposalCountAfterRetry = (int) $pdo->query("SELECT COUNT(*) FROM agent_proposals WHERE task_type = '{$blockedTaskType}'")->fetchColumn();
-    $check(
-        (int) $afterBlockedAgain['consecutive_failure_count'] === 3 && $afterBlockedAgain['last_reasoned_at'] === null,
-        'a cycle after blocking never reconsiders the blocked area -- its streak is untouched and last_reasoned_at (just cleared) is never set again',
-    );
-    $check($proposalCountAfterRetry === $proposalCountBeforeRetry, 'a blocked area produces no further agent_proposals rows at all');
+    // isBlocked() being true is the signal FunctionalAreaScheduler::pickCycles() itself checks
+    // before ever offering an area a turn again (see tests/functional_areas.php) -- scheduling
+    // is that class's own job now, not this handler's, so runOneCycle() called directly here
+    // is not expected to refuse on its own; only isBlocked() staying true is this test's own
+    // concern.
+    $check($blockedReasoner->isBlocked() === true, 'isBlocked() remains true for a blocked area independent of how many cycles have since passed');
 
     // --- 2. An independent functional area is never affected by another area's failures or
     // its automatic blocking, and a successful cycle resets its own streak to zero ---
@@ -234,7 +229,7 @@ try {
     $pdo->prepare("UPDATE functional_areas SET consecutive_failure_count = 2 WHERE area_key = 'market_research'")->execute();
 
     $respond($okResponse(['action_type' => 'note', 'action_payload' => ['summary' => 'healthy area reasoning succeeded'], 'rationale' => 'n/a']));
-    $healthyReasoner->handle([]);
+    $healthyReasoner->runOneCycle();
     $healthyAfterSuccess = $areas->find('market_research');
     $check((int) $healthyAfterSuccess['consecutive_failure_count'] === 0, 'a successful reasoning cycle resets this area\'s own failure streak to zero');
 
@@ -246,7 +241,7 @@ try {
     // reasoning quality. ---
     $resetArea('product_development');
     $settings->suspend();
-    $suspendedReasoner->handle([]);
+    $suspendedReasoner->runOneCycle();
     $afterSuspended = $areas->find('product_development');
     $check(
         (int) $afterSuspended['consecutive_failure_count'] === 0,

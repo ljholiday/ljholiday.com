@@ -84,4 +84,16 @@ final class OpportunityRepository
 
         return $statement->fetchAll();
     }
+
+    /** Issue #81's hasBacklog() signal for market_research: is there a proposed opportunity still awaiting a verdict? Cheap existence check, no row data needed. */
+    public function existsAwaitingVerdict(): bool
+    {
+        return $this->db->query("SELECT 1 FROM opportunities WHERE status = 'proposed' LIMIT 1")->fetchColumn() !== false;
+    }
+
+    /** Issue #81's hasBacklog() signal for product_development: is there an approved opportunity with no product built from it yet? */
+    public function existsApprovedWithoutProduct(): bool
+    {
+        return $this->db->query("SELECT 1 FROM opportunities WHERE status = 'approved' AND product_id IS NULL LIMIT 1")->fetchColumn() !== false;
+    }
 }

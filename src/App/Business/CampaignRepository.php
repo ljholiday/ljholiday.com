@@ -170,4 +170,10 @@ final class CampaignRepository
             throw new DomainException("Campaign {$id} cannot transition to {$toStatus} from its current status.");
         }
     }
+
+    /** Issue #81's hasBacklog() signal for acquisition: is there an active campaign anywhere that still needs evaluating/steering? */
+    public function existsActive(): bool
+    {
+        return $this->db->query("SELECT 1 FROM campaigns WHERE status = 'active' LIMIT 1")->fetchColumn() !== false;
+    }
 }

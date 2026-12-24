@@ -87,7 +87,9 @@ final class AnthropicProvider implements AiProvider
             CURLOPT_CONNECTTIMEOUT => 10,
             CURLOPT_TIMEOUT => 30,
         ]);
+        $callStartedAt = hrtime(true);
         $raw = curl_exec($curl);
+        $durationMs = (int) ((hrtime(true) - $callStartedAt) / 1_000_000);
         $status = curl_getinfo($curl, CURLINFO_HTTP_CODE);
         $error = curl_error($curl);
         curl_close($curl);
@@ -151,6 +153,7 @@ final class AnthropicProvider implements AiProvider
             'completion_tokens' => $outputTokens,
             'cached_tokens' => $cachedInputTokens,
             'cost_cents' => $costCents,
+            'duration_ms' => $durationMs,
         ];
     }
 

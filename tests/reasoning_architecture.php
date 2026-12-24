@@ -228,7 +228,7 @@ try {
     ];
 
     $respond($anthropicResponse(['action_type' => 'create_product', 'action_payload' => $noFormatPayload, 'rationale' => 'test rationale']));
-    $reasoner->handle([]);
+    $reasoner->runOneCycle();
 
     $firstProposal = $proposals->recentForArea('product_development', 1)[0];
     $check($firstProposal['status'] === 'rejected', 'a digital product defaulting to markdown.text against a spreadsheet-claiming opportunity is rejected, not executed');
@@ -243,7 +243,7 @@ try {
     // rejection's real reason and payload are present, not merely its existence.
     $clearCooldown();
     $respond($anthropicResponse(['action_type' => 'create_product', 'action_payload' => $noFormatPayload, 'rationale' => 'test rationale']));
-    $reasoner->handle([]);
+    $reasoner->runOneCycle();
 
     $sentContext = $lastSentContext();
     $sentRecentProposals = $sentContext['recent_proposals'] ?? [];
@@ -272,7 +272,7 @@ try {
     // same reason automatically blocks the functional area and notifies the owner. ---
     $clearCooldown();
     $respond($anthropicResponse(['action_type' => 'create_product', 'action_payload' => $noFormatPayload, 'rationale' => 'test rationale']));
-    $reasoner->handle([]);
+    $reasoner->runOneCycle();
 
     $afterThird = $areas->find('product_development');
     $check((int) $afterThird['consecutive_failure_count'] === 3, 'three consecutive equivalent rejections reach exactly a streak of 3 and block the area');
@@ -291,12 +291,11 @@ try {
     }
     $check($products->find($feedbackSlug) === null, 'no product row was ever created for the repeatedly-refused proposal');
 
-    // A cycle after blocking never reconsiders this area -- its history stops growing.
-    $proposalCountBeforeRetry = (int) $pdo->query("SELECT COUNT(*) FROM agent_proposals WHERE task_type = '{$taskType}'")->fetchColumn();
-    $clearCooldown();
-    $reasoner->handle([]);
-    $proposalCountAfterRetry = (int) $pdo->query("SELECT COUNT(*) FROM agent_proposals WHERE task_type = '{$taskType}'")->fetchColumn();
-    $check($proposalCountAfterRetry === $proposalCountBeforeRetry, 'a blocked functional area is never reasoned about again -- its proposal history stops growing');
+    // isBlocked() is the signal FunctionalAreaScheduler::pickCycles() checks before ever
+    // offering an area a turn again (see tests/functional_areas.php); scheduling is that
+    // class's own job now, not this handler's, so runOneCycle() called directly is not itself
+    // expected to refuse.
+    $check($reasoner->isBlocked() === true, 'isBlocked() remains true for a blocked functional area');
 
     // --- 3b. A different rejection reason breaks the streak; a fresh run of three consecutive
     // equivalent rejections after that still blocks. ---
@@ -314,14 +313,14 @@ try {
     foreach ([$reasonXPayload, $reasonXPayload, $reasonYPayload] as $payload) {
         $clearCooldown();
         $respond($anthropicResponse(['action_type' => 'create_product', 'action_payload' => $payload, 'rationale' => 'test rationale']));
-        $reasoner->handle([]);
+        $reasoner->runOneCycle();
     }
     $check((int) $areas->find('product_development')['consecutive_failure_count'] === 0, 'two equivalent rejections followed by a differently-reasoned one does not reach three in a row, so the area is never blocked');
 
     foreach ([$reasonYPayload, $reasonYPayload] as $payload) {
         $clearCooldown();
         $respond($anthropicResponse(['action_type' => 'create_product', 'action_payload' => $payload, 'rationale' => 'test rationale']));
-        $reasoner->handle([]);
+        $reasoner->runOneCycle();
     }
     $check((int) $areas->find('product_development')['consecutive_failure_count'] === 3, 'three fresh consecutive rejections of reason Y, following a broken streak, still reach a streak of 3');
 
@@ -361,7 +360,7 @@ try {
         ],
         'rationale' => 'test rationale',
     ]));
-    $reasoner->handle([]);
+    $reasoner->runOneCycle();
 
     $xlsxProposal = $proposals->recentForArea('product_development', 1)[0];
     $check($xlsxProposal['status'] === 'executed', 'a correctly specified spreadsheet.xlsx proposal, built to its own registry instructions, is executed, not rejected');

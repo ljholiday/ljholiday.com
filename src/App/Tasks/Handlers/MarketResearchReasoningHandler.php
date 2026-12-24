@@ -22,20 +22,30 @@ final class MarketResearchReasoningHandler extends FunctionalAreaReasoningHandle
         \LjHoliday\App\Agent\ObjectiveRepository $objectives,
         \LjHoliday\App\Agent\AgentProposalRepository $proposals,
         \LjHoliday\App\Agent\AgentService $agent,
-        \LjHoliday\App\Tasks\TaskQueue $queue,
         \LjHoliday\App\Business\ActivityLog $activity,
-        \LjHoliday\App\Agent\FunctionalAreaBudget $budget,
         \LjHoliday\App\Agent\AgentReasoningGuard $guard,
         private readonly OpportunityRepository $opportunities,
         private readonly ResearchEvidenceRepository $evidence,
         private readonly ProductRepository $products,
     ) {
-        parent::__construct($areas, $objectives, $proposals, $agent, $queue, $activity, $budget, $guard);
+        parent::__construct($areas, $objectives, $proposals, $agent, $activity, $guard);
     }
 
     public function areaKey(): string
     {
         return 'market_research';
+    }
+
+    /**
+     * Unconditionally true: Issue #81's "autonomous work origination, including research when
+     * no opportunities currently exist" -- an empty opportunity pipeline is not this area's
+     * own idle state, it is the reason to originate new research. This area's own weight
+     * (20%), not an artificially narrow backlog gate, is what paces how often that happens
+     * relative to the other four.
+     */
+    public function hasBacklog(): bool
+    {
+        return true;
     }
 
     public function allowedActions(): array

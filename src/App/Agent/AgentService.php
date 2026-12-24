@@ -145,6 +145,7 @@ final class AgentService
             $proposal['completion_tokens'],
             $proposal['cost_cents'],
             $proposal['cached_tokens'],
+            $proposal['duration_ms'] ?? 0,
         );
 
         if (!in_array($proposal['action_type'], AgentActionExecutor::ACTION_TYPES, true)) {
@@ -177,6 +178,48 @@ final class AgentService
         $this->proposals->markExecuted($proposalId);
 
         return (array) $this->proposals->find($proposalId);
+    }
+
+    /**
+     * Tries each tier in $tierChain in order, moving to the next only when that tier is not
+     * directly configured (ModelRouter::isDirectlyConfigured() === false -- skipped before
+     * ever reserving budget for it) or the call throws InferenceWorkerUnavailableException
+     * (the in-house tier's own "no worker available right now" signal). Any other exception
+     * propagates immediately rather than silently trying a different tier -- a genuine parse
+     * failure or truncated response must never be downgraded into "try something cheaper."
+     * Issue #81's task-suitability routing: a caller passes a chain with no Frontier arm at
+     * all (e.g. DiscoveryTriageHandler: [InHouse, Cheap]) to guarantee a bulk workload can
+     * never ride this fallback up to frontier rates.
+     *
+     * @param array<string, mixed> $context
+     * @param list<ModelTier> $tierChain tried in order; must not be empty
+     * @param list<string> $images
+     * @param array<int, string>|null $allowedActions
+     */
+    public function actWithFallback(
+        string $taskType,
+        string $prompt,
+        array $context,
+        array $tierChain,
+        ?int $objectiveId = null,
+        array $images = [],
+        ?string $functionalArea = null,
+        ?array $allowedActions = null,
+    ): array {
+        $lastError = null;
+        foreach ($tierChain as $tier) {
+            if (!$this->router->isDirectlyConfigured($tier)) {
+                continue;
+            }
+
+            try {
+                return $this->act($taskType, $prompt, $context, $tier, $objectiveId, $images, $functionalArea, $allowedActions);
+            } catch (InferenceWorkerUnavailableException $error) {
+                $lastError = $error;
+            }
+        }
+
+        throw $lastError ?? new DomainException("No tier in the chain for {$taskType} is directly configured.");
     }
 
     private function reject(int $proposalId, string $reason): void

@@ -133,14 +133,17 @@ use LjHoliday\App\Business\ProductRepository;
 use LjHoliday\App\Commerce\CheckoutService;
 use LjHoliday\App\Commerce\FulfillmentService;
 use LjHoliday\App\Tasks\Dispatcher;
-use LjHoliday\App\Tasks\Handlers\BusinessStrategyReasoningHandler;
-use LjHoliday\App\Tasks\Handlers\MarketResearchReasoningHandler;
-use LjHoliday\App\Tasks\Handlers\ProductDevelopmentReasoningHandler;
+use LjHoliday\App\Tasks\Handlers\FunctionalAreaSchedulerHandler;
 use LjHoliday\App\Tasks\Handlers\SendOutboundMailHandler;
 use LjHoliday\App\Tasks\TaskQueue;
 
+// The three areas this scenario's own objective actually drives reasoning through --
+// acquisition and site_maintenance have no real backlog in this test's fixtures, so
+// FunctionalAreaScheduler never gives them a turn; nothing here needs to reset or wait on them.
 const E2E_AREA_KEYS = ['market_research', 'product_development', 'business_strategy'];
-const E2E_TASK_TYPES = ['agent.reason.market_research', 'agent.reason.product_development', 'agent.reason.business_strategy'];
+// The one task type FunctionalAreaSchedulerHandler self-perpetuates under, standing in for
+// every functional area's own reasoning cycle.
+const E2E_TASK_TYPES = ['agent.reason.scheduler'];
 
 $app = require dirname(__DIR__) . '/bootstrap/app.php';
 require __DIR__ . '/support.php';
@@ -225,9 +228,9 @@ $cleanupData = static function () use (&$objectiveId, &$productSlug, $pdo): void
     }
     $pdo->prepare('DELETE FROM checkout_rate_limits WHERE hour_start = ?')->execute([gmdate('Y-m-d H:00:00')]);
 
-    // Calling each handler directly (not through a claimed, scheduled Dispatcher run outside
-    // this test) still enqueues its own next run each time; collapse each of the three areas'
-    // own task type back to the one pending row the self-perpetuating invariant expects.
+    // Every real Dispatcher::run() through this test's own tick() enqueues the scheduler's own
+    // next run each time; collapse it back to the one pending row the self-perpetuating
+    // invariant expects.
     foreach (E2E_TASK_TYPES as $taskTypeToCollapse) {
         $keepId = $pdo->prepare("SELECT MAX(id) FROM tasks WHERE task_type = ? AND status = 'pending'");
         $keepId->execute([$taskTypeToCollapse]);
@@ -284,17 +287,13 @@ try {
     $queue = $app->container()->get(TaskQueue::class);
     $activity = $app->container()->get(ActivityLog::class);
     $areas = $app->container()->get(FunctionalAreaRepository::class);
-    $marketResearchReasoner = $app->container()->get(MarketResearchReasoningHandler::class);
-    $productDevelopmentReasoner = $app->container()->get(ProductDevelopmentReasoningHandler::class);
-    $businessStrategyReasoner = $app->container()->get(BusinessStrategyReasoningHandler::class);
+    $schedulerHandler = $app->container()->get(FunctionalAreaSchedulerHandler::class);
     $mailSender = $app->container()->get(SendOutboundMailHandler::class);
     $checkout = $app->container()->get(CheckoutService::class);
     $fulfillment = $app->container()->get(FulfillmentService::class);
 
     $dispatcher = new Dispatcher($pdo, $queue, $settings, $activity, [
-        $marketResearchReasoner->type() => $marketResearchReasoner,
-        $productDevelopmentReasoner->type() => $productDevelopmentReasoner,
-        $businessStrategyReasoner->type() => $businessStrategyReasoner,
+        $schedulerHandler->type() => $schedulerHandler,
         $mailSender->type() => $mailSender,
     ]);
 
@@ -312,13 +311,10 @@ try {
     $productSlug = 'fixture-ebook-' . $objectiveId;
 
     $tick = static function () use ($pdo, $dispatcher): void {
-        // Makes every functional area due again and its own task claimable right now --
-        // accelerating the real schedule for a test, not instructing any business decision.
-        // Each area's own cooldown lives on functional_areas (one shared clock per area, never
-        // one row per objective), so clearing all three is clearing the shared clocks
-        // themselves, not any objective's own data.
-        $placeholders = implode(',', array_fill(0, count(E2E_AREA_KEYS), '?'));
-        $pdo->prepare("UPDATE functional_areas SET last_reasoned_at = NULL WHERE area_key IN ({$placeholders})")->execute(E2E_AREA_KEYS);
+        // Makes the scheduler task claimable right now -- accelerating the real 15-minute cron
+        // interval for a test, not instructing any business decision. Whether an area actually
+        // gets a turn this tick is FunctionalAreaScheduler's own workload-driven decision
+        // (hasBacklog() and SWRR weight), not a cooldown this test controls.
         $taskPlaceholders = implode(',', array_fill(0, count(E2E_TASK_TYPES), '?'));
         $pdo->prepare("UPDATE tasks SET run_at = NOW() WHERE task_type IN ({$taskPlaceholders}) AND status = 'pending'")->execute(E2E_TASK_TYPES);
         $dispatcher->run();

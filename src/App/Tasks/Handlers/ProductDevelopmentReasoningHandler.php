@@ -26,9 +26,7 @@ final class ProductDevelopmentReasoningHandler extends FunctionalAreaReasoningHa
         \LjHoliday\App\Agent\ObjectiveRepository $objectives,
         \LjHoliday\App\Agent\AgentProposalRepository $proposals,
         \LjHoliday\App\Agent\AgentService $agent,
-        \LjHoliday\App\Tasks\TaskQueue $queue,
         \LjHoliday\App\Business\ActivityLog $activity,
-        \LjHoliday\App\Agent\FunctionalAreaBudget $budget,
         \LjHoliday\App\Agent\AgentReasoningGuard $guard,
         private readonly OpportunityRepository $opportunities,
         private readonly ProductRepository $products,
@@ -38,12 +36,48 @@ final class ProductDevelopmentReasoningHandler extends FunctionalAreaReasoningHa
         private readonly LedgerRepository $ledger,
         private readonly ArtifactGeneratorRegistry $artifactGenerators,
     ) {
-        parent::__construct($areas, $objectives, $proposals, $agent, $queue, $activity, $budget, $guard);
+        parent::__construct($areas, $objectives, $proposals, $agent, $activity, $guard);
     }
 
     public function areaKey(): string
     {
         return 'product_development';
+    }
+
+    /**
+     * True for every real state this area still has work to do in: an approved opportunity
+     * with no product yet, an existing digital product with a deliverable but no price, a
+     * draft product that is already priced and ready to publish, or a published product that
+     * has sold and is ready to retire. The same has_deliverable/has_price shape buildContext()
+     * itself sends the model, so this never drifts from what a real reasoning cycle would
+     * actually find there to act on.
+     */
+    public function hasBacklog(): bool
+    {
+        if ($this->opportunities->existsApprovedWithoutProduct()) {
+            return true;
+        }
+
+        $soldSlugs = [];
+        foreach ($this->ledger->totalsByProduct() as $row) {
+            if ($row['slug'] !== null && (int) $row['revenue_cents'] > 0) {
+                $soldSlugs[$row['slug']] = true;
+            }
+        }
+
+        foreach ($this->products->all() as $product) {
+            $hasDeliverable = isset($product['metadata']['download_path']);
+            $hasPrice = isset($product['metadata']['stripe_price_id']) || $product['product_type'] !== 'digital';
+
+            if ($product['status'] === 'draft' && (($hasDeliverable && !$hasPrice) || $hasPrice)) {
+                return true;
+            }
+            if ($product['status'] === 'published' && ($soldSlugs[$product['slug']] ?? false)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     public function allowedActions(): array

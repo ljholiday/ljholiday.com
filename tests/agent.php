@@ -510,14 +510,13 @@ try {
     $settings->set('total_operating_capital_cents', '10000');
     $settings->set('ai_daily_budget_cents', '100000');
 
-    // --- 17. Finding: scheduled reasoning through the task dispatcher, not just manual CLI ---
+    // --- 17. Finding: a functional-area handler's own runOneCycle(), not just manual CLI ---
     $objectives = $app->container()->get(ObjectiveRepository::class);
     $products = $app->container()->get(ProductRepository::class);
     $queue = $app->container()->get(TaskQueue::class);
     $areas = $app->container()->get(\LjHoliday\App\Agent\FunctionalAreaRepository::class);
     $reasoner = $app->container()->get(\LjHoliday\App\Tasks\Handlers\MarketResearchReasoningHandler::class);
     $originalMarketResearchArea = $areas->find('market_research');
-    $pdo->prepare("UPDATE functional_areas SET last_reasoned_at = NULL WHERE area_key = 'market_research'")->execute();
 
     $objectiveId = $objectives->create('test-phase4-objective: grow a small digital product line', 1);
     $respond($anthropicResponse([
@@ -525,22 +524,17 @@ try {
         'action_payload' => ['objective_id' => $objectiveId, 'description' => 'test-phase4-objective opportunity candidate'],
         'rationale' => 'Nothing proposed yet.',
     ]));
-    $tasksBefore = (int) $pdo->query("SELECT COUNT(*) FROM tasks WHERE task_type = 'agent.reason.market_research'")->fetchColumn();
-    $reasoner->handle([]);
-    $tasksAfter = (int) $pdo->query("SELECT COUNT(*) FROM tasks WHERE task_type = 'agent.reason.market_research'")->fetchColumn();
-    $check($tasksAfter > $tasksBefore, 'scheduled reasoning re-enqueues its own next run, same as the other recurring tasks');
+    $reasoner->runOneCycle();
 
     $createdOpportunity = $opportunities->allForObjective($objectiveId);
-    $check($createdOpportunity !== [] && str_contains($createdOpportunity[0]['description'], 'test-phase4-objective'), 'scheduled reasoning took a real bounded step on a due objective without any CLI invocation');
+    $check($createdOpportunity !== [] && str_contains($createdOpportunity[0]['description'], 'test-phase4-objective'), 'runOneCycle() takes a real bounded step on a due objective without any CLI invocation');
 
     $marketResearchArea = $areas->find('market_research');
-    $check($marketResearchArea['last_reasoned_at'] !== null, 'a reasoned-about functional area records when it was last reasoned about, for the cooldown');
+    $check($marketResearchArea['last_reasoned_at'] !== null, 'runOneCycle() records when this area was last reasoned about');
 
+    // Approved here so sections 18-22 below have a real approved opportunity to build a
+    // product from.
     $opportunities->evaluate($createdOpportunity[0]['id'], 80, 'test', 'approved');
-    $countBefore = count($proposals->recent(50));
-    $reasoner->handle([]); // immediately again: the cooldown should skip this area
-    $countAfter = count($proposals->recent(50));
-    $check($countAfter === $countBefore, 'an area reasoned about within the cooldown window is skipped on the next scheduled run');
 
     if ($originalMarketResearchArea !== null) {
         $pdo->prepare(

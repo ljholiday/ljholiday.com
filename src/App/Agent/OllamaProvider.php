@@ -66,7 +66,9 @@ final class OllamaProvider implements AiProvider
             CURLOPT_CONNECTTIMEOUT => 10,
             CURLOPT_TIMEOUT => (int) $this->config['timeout_seconds'],
         ]);
+        $callStartedAt = hrtime(true);
         $raw = curl_exec($curl);
+        $durationMs = (int) ((hrtime(true) - $callStartedAt) / 1_000_000);
         $status = curl_getinfo($curl, CURLINFO_HTTP_CODE);
         $error = curl_error($curl);
         curl_close($curl);
@@ -121,6 +123,13 @@ final class OllamaProvider implements AiProvider
             'completion_tokens' => $outputTokens,
             'cached_tokens' => 0,
             'cost_cents' => $costCents,
+            // Ollama's own reported compute time (prompt_eval_duration + eval_duration,
+            // nanoseconds) when present -- more accurate than wall-clock, since it excludes
+            // this process's own request/response transfer time; wall-clock is the fallback
+            // for an older Ollama release that omits these fields.
+            'duration_ms' => isset($response['prompt_eval_duration'], $response['eval_duration'])
+                ? (int) round(((int) $response['prompt_eval_duration'] + (int) $response['eval_duration']) / 1_000_000)
+                : $durationMs,
         ];
     }
 

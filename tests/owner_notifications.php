@@ -128,7 +128,7 @@ try {
 
     $reasoner = $app->container()->get(BusinessStrategyReasoningHandler::class);
 
-    $reasoner->handle([]);
+    $reasoner->runOneCycle();
     $firstDepletedTaskId = $reasoner->lastCapitalDepletedNotificationTaskId();
     $check($firstDepletedTaskId !== null, 'reaching the total operating-capital ceiling during scheduled reasoning notifies the owner once');
     $check($settings->get('capital_depleted_notified_for') === (string) $proposals->costAllTimeCents(), 'the notified-for ceiling value is recorded');
@@ -155,13 +155,13 @@ try {
     // area's cooldown first, so this call reliably reaches the ceiling check again regardless
     // of which area (this one or another real one, if due) triggered the first notification.
     $clearCooldown();
-    $reasoner->handle([]);
+    $reasoner->runOneCycle();
     $check($reasoner->lastCapitalDepletedNotificationTaskId() === null, 'reasoning again at the same ceiling does not notify a second time (dedup)');
 
     // Changing the ceiling to a new value (still exhausted) resets the dedup and notifies again.
     $settings->set('total_operating_capital_cents', (string) ($proposals->costAllTimeCents() + 0.01));
     $clearCooldown();
-    $reasoner->handle([]);
+    $reasoner->runOneCycle();
     $thirdDepletedTaskId = $reasoner->lastCapitalDepletedNotificationTaskId();
     $check($thirdDepletedTaskId !== null, 'raising the ceiling to any new value resets the dedup and notifies again if still exhausted');
     if ($thirdDepletedTaskId !== null) {
@@ -201,9 +201,7 @@ try {
         $objectives,
         $proposals,
         $brokenAgentService,
-        $queue,
         $activity,
-        $app->container()->get(\LjHoliday\App\Agent\FunctionalAreaBudget::class),
         $app->container()->get(\LjHoliday\App\Agent\AgentReasoningGuard::class),
         $app->container()->get(\LjHoliday\App\Business\EngineeringTicketRepository::class),
         $app->container()->get(\LjHoliday\App\Agent\OpportunityRepository::class),
@@ -217,7 +215,7 @@ try {
     $settings->set('provider_unavailable_notified', '0');
     $clearCooldown();
 
-    $brokenReasoner->handle([]);
+    $brokenReasoner->runOneCycle();
     $firstProviderTaskId = $brokenReasoner->lastProviderUnavailableNotificationTaskId();
     $check($firstProviderTaskId !== null, 'an unconfigured provider notifies the owner once during scheduled reasoning');
     $check($settings->get('provider_unavailable_notified') === '1', 'the provider-unavailable notice is flagged, for dedup');
@@ -226,7 +224,7 @@ try {
     }
 
     $clearCooldown();
-    $brokenReasoner->handle([]);
+    $brokenReasoner->runOneCycle();
     $check($brokenReasoner->lastProviderUnavailableNotificationTaskId() === null, 'reasoning again while still unconfigured does not notify a second time (dedup)');
 
     // Simulates the real clear-on-success path (exercised directly in
@@ -235,7 +233,7 @@ try {
     // being a one-time, permanent notice.
     $settings->set('provider_unavailable_notified', '0');
     $clearCooldown();
-    $brokenReasoner->handle([]);
+    $brokenReasoner->runOneCycle();
     $resetProviderTaskId = $brokenReasoner->lastProviderUnavailableNotificationTaskId();
     $check($resetProviderTaskId !== null, 'clearing the flag (as a real successful reasoning cycle does) lets a later outage notify again');
     if ($resetProviderTaskId !== null) {
@@ -258,7 +256,7 @@ try {
     $settings->set('provider_unavailable_notified', '0');
     $clearCooldown();
 
-    $brokenReasoner->handle([]);
+    $brokenReasoner->runOneCycle();
     $simultaneousDepletedTaskId = $brokenReasoner->lastCapitalDepletedNotificationTaskId();
     $simultaneousProviderTaskId = $brokenReasoner->lastProviderUnavailableNotificationTaskId();
     $check($simultaneousDepletedTaskId !== null, 'depleted capital is identified even when the provider is also unavailable in the same cycle');

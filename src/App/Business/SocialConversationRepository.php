@@ -143,4 +143,10 @@ final class SocialConversationRepository
 
         return $statement->fetchAll();
     }
+
+    /** Issue #81's hasBacklog() signal for acquisition: is there a conversation anywhere awaiting a reply right now? */
+    public function existsAwaitingReply(): bool
+    {
+        return $this->db->query("SELECT 1 FROM social_conversations WHERE status = 'awaiting_reply' LIMIT 1")->fetchColumn() !== false;
+    }
 }
