@@ -107,6 +107,7 @@ $businessSlug = 'test_triage_' . bin2hex(random_bytes(6));
 $createdBusinessId = null;
 $createdDiscoveryIds = [];
 $originalDailyBudget = $settings->get('ai_daily_budget_cents', '0');
+$originalSuspended = $settings->isSuspended();
 $originalAcquisitionArea = $areas->find('acquisition');
 
 $insertDiscovery = static function (int $businessId, string $expressedProblem) use ($pdo): int {
@@ -122,7 +123,7 @@ $insertDiscovery = static function (int $businessId, string $expressedProblem) u
 
 $cleanup = static function () use (
     &$createdBusinessId, &$createdDiscoveryIds, $pdo, $settings, $areas,
-    $originalDailyBudget, $originalAcquisitionArea, $fixtureDir, $fixtureProcess,
+    $originalDailyBudget, $originalSuspended, $originalAcquisitionArea, $fixtureDir, $fixtureProcess,
 ): void {
     foreach ($createdDiscoveryIds as $id) {
         $pdo->prepare('DELETE FROM discoveries WHERE id = ?')->execute([$id]);
@@ -135,6 +136,11 @@ $cleanup = static function () use (
         $pdo->prepare('DELETE FROM businesses WHERE id = ?')->execute([$createdBusinessId]);
     }
     $settings->set('ai_daily_budget_cents', (string) $originalDailyBudget);
+    if ($originalSuspended) {
+        $settings->suspend();
+    } else {
+        $settings->resume();
+    }
     if ($originalAcquisitionArea !== null) {
         $pdo->prepare(
             'UPDATE functional_areas SET consecutive_failure_count = ?, last_failure_reason = ? WHERE area_key = ?',
@@ -153,6 +159,8 @@ $cleanup = static function () use (
 };
 
 try {
+    $settings->resume();
+    $settings->set('ai_daily_budget_cents', '100000');
     $createdBusinessId = $businessId = $businesses->create($businessSlug, 'Test Triage Business', 'https://example.test');
 
     // --- A discarded verdict removes the discovery from frontier's attention entirely ---
