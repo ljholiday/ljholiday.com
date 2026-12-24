@@ -151,6 +151,29 @@ $check = static function (bool $condition, string $message) use (&$failures): vo
     }
 };
 
+// Every action_type AgentActionExecutor can actually run must be named in
+// ProposalContract::systemPrompt()'s own catalog -- the twelve Phase 12 acquisition actions
+// were once missing here for an entire session with no test to catch it.
+$systemPromptActions = (static function (array $allowedActions, \LjHoliday\App\Agent\Artifacts\ArtifactGeneratorRegistry $registry): array {
+    $prompt = \LjHoliday\App\Agent\ProposalContract::systemPrompt($registry, $allowedActions);
+    $found = [];
+    foreach ($allowedActions as $action) {
+        if (str_contains($prompt, $action)) {
+            $found[] = $action;
+        }
+    }
+    return $found;
+})(AgentActionExecutor::ACTION_TYPES, $artifactGenerators);
+$check(
+    count($systemPromptActions) === count(AgentActionExecutor::ACTION_TYPES),
+    'every AgentActionExecutor::ACTION_TYPES entry is named in ProposalContract::systemPrompt()',
+);
+$restrictedPrompt = \LjHoliday\App\Agent\ProposalContract::systemPrompt($artifactGenerators, ['note', 'reply']);
+$check(
+    str_contains($restrictedPrompt, 'note {') && str_contains($restrictedPrompt, 'reply {') && !str_contains($restrictedPrompt, 'create_product'),
+    'systemPrompt() restricted to a subset enumerates only that subset',
+);
+
 $taskType = 'test.agent.respond';
 $respondentEmail = 'agent-reply@test-phase4.example';
 $otherEmail = 'agent-unauthorized@test-phase4.example';
