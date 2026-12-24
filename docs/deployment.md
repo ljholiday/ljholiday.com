@@ -362,6 +362,19 @@ start spending, start publishing) only they can make.
   stripe:verify` to confirm the second gateway's access. Provenance
   Disclosure's own flat-file `storage/pending/`/`storage/issued/` records
   are never modified, queried or required for this.
+- [ ] **A real person to speak for the business, before any account can
+  be registered:** `social:account:add` refuses outright unless the
+  identity given is already `classification=business_representative`
+  (checked against the real identity row, not assumed). `identity:list`
+  shows what exists — the seeded John James identity starts as `test`,
+  same as every other identity until explicitly promoted; promoting it
+  (rather than creating a new one) is a legitimate choice when it is
+  genuinely the same real person who already stands behind it elsewhere,
+  not a reason to skip thinking about who it is. `bin/console
+  identity:promote ID "real bio"` makes the change (refuses an empty
+  bio); `bin/console identity:affiliate ID BUSINESS_SLUG representative`
+  records which business they speak for. Neither step is reversible by
+  itself — `identity:suspend` is how to stop using one afterward.
 - [ ] **Social platform credentials (Phase 12b), per platform the owner
   actually wants to use:** Bluesky (an app password —
   `BLUESKY_<HANDLE>_APP_PASSWORD`) and Mastodon (an instance access token
@@ -374,11 +387,13 @@ start spending, start publishing) only they can make.
   same file, with no shortcut around it. Add each account with
   `bin/console social:account:add` (owner-only; the credential is read
   from `.env` at call time and never stored in the database, logged, or
-  placed in agent/reasoning context), then leave
-  `social_listening_enabled`/`social_publication_enabled` off until ready
-  to turn either on across every connected account at once (Section 7);
-  an individual account can still be disabled independently afterward
-  without touching the others.
+  placed in agent/reasoning context) once its identity is promoted per
+  the item above, then `social:account:verify` it against the real
+  platform before relying on it (this itself requires the credential to
+  already be in `.env`). Leave `social_listening_enabled`/
+  `social_publication_enabled` off until ready to turn either on across
+  every connected account at once (Section 7); an individual account can
+  still be disabled independently afterward without touching the others.
 - [ ] **Admin dashboard login:** a real owner password, hashed with
   `php -r "echo password_hash('your password', PASSWORD_DEFAULT);"` and
   the output (never the plaintext) set as `ADMIN_PASSWORD_HASH`. Nothing

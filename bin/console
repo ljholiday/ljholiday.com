@@ -1022,6 +1022,22 @@ $commands = [
         return 0;
     },
 
+    // Suspending an identity does not disable its social accounts -- each account's own status
+    // (social:account:disable) is the independent kill switch for what it may still do; this is
+    // only the person, not the accounts, no longer authorized to represent any business.
+    'identity:suspend' => static function (array $args) use ($app): int {
+        $identityId = $args[0] ?? null;
+        if ($identityId === null) {
+            fwrite(STDERR, "Usage: identity:suspend IDENTITY_ID\n");
+
+            return 64;
+        }
+        $app->container()->get(\LjHoliday\App\Business\IdentityRepository::class)->suspend((int) $identityId);
+        echo "Identity #{$identityId} is now suspended.\n";
+
+        return 0;
+    },
+
     // The only place a platform credential is ever named: it goes straight into
     // credential_env_ref as an .env variable *name*, never a secret value, and the secret
     // itself is read from the environment at call time -- it never passes through this

@@ -896,7 +896,13 @@ nothing before this phase changed behavior. `identities`
 cross-application John James identity) from a `business_representative`
 identity, with `identity_business_affiliations` recording who is
 authorized to speak for which business; no fabricated representative
-identity is ever seeded; a real one is the owner's to add.
+identity is ever seeded; a real one is the owner's to add, either as a
+new `identity:create ... business_representative` or, when it is
+genuinely the same real person already standing behind an existing
+identity elsewhere, `identity:promote` (requires a real bio; never
+reversed by itself -- `identity:suspend` is how to stop using one).
+`social:account:add` checks this classification before it will register
+any real account, refusing a `test` identity outright.
 
 **Social accounts and platform adapters.** `social_accounts`
 (`SocialAccountRepository`) records one connected account per identity
