@@ -181,6 +181,50 @@ try {
     }
     $check($duplicateEmailThrew, 'a duplicate identity email is refused');
 
+    $promoteEmptyBioThrew = false;
+    try {
+        $identities->promote($identityId, '   ');
+    } catch (DomainException $e) {
+        $promoteEmptyBioThrew = true;
+    }
+    $check($promoteEmptyBioThrew, 'promote() refuses an empty bio');
+    $check($identities->findById($identityId)['classification'] === 'test', 'a refused promotion leaves classification unchanged');
+    $identities->promote($identityId, 'A real person standing behind this account.');
+    $promoted = $identities->findById($identityId);
+    $check($promoted['classification'] === 'business_representative', 'promote() changes classification to business_representative');
+    $check($promoted['bio'] === 'A real person standing behind this account.', 'promote() records the real bio supplied');
+
+    // --- the social:account:add CLI command refuses to register a real account for an
+    // identity that is still classification=test, since only promote() may change that ---
+    $runSocialAccountAddCommand = static function (array $args): array {
+        $process = proc_open(
+            [PHP_BINARY, dirname(__DIR__) . '/bin/console', 'social:account:add', ...$args],
+            [1 => ['pipe', 'w'], 2 => ['pipe', 'w']],
+            $pipes,
+            dirname(__DIR__),
+        );
+        $stdout = stream_get_contents($pipes[1]);
+        $stderr = stream_get_contents($pipes[2]);
+        fclose($pipes[1]);
+        fclose($pipes[2]);
+        $exit = proc_close($process);
+
+        return [$exit, $stdout, $stderr];
+    };
+    $createdIdentityIds[] = $stillTestIdentityId = $identities->create('Still', 'Test', "still-test-{$marker}@example.test", 'test');
+    [$refusedExit, , $refusedStderr] = $runSocialAccountAddCommand([(string) $stillTestIdentityId, $businessSlug, 'bluesky', 'still-test.bsky.social']);
+    $check($refusedExit !== 0, 'social:account:add refuses a classification=test identity, exiting non-zero');
+    $check(str_contains($refusedStderr, 'business_representative'), 'social:account:add explains why it refused');
+    $accountsForStillTestIdentity = array_filter($accounts->all(), static fn (array $a): bool => (int) $a['identity_id'] === $stillTestIdentityId);
+    $check($accountsForStillTestIdentity === [], 'the refused command created no social account row');
+
+    $identities->promote($stillTestIdentityId, 'A real person standing behind this account too.');
+    [$acceptedExit, $acceptedStdout] = $runSocialAccountAddCommand([(string) $stillTestIdentityId, $businessSlug, 'bluesky', 'promoted-test.bsky.social']);
+    $check($acceptedExit === 0, 'social:account:add succeeds once the identity is promoted');
+    if (preg_match('/Created social account #(\d+)/', $acceptedStdout, $cliMatch) === 1) {
+        $createdAccountIds[] = (int) $cliMatch[1];
+    }
+
     // --- 12b: social account registry ---
     $createdAccountIds[] = $blueskyAccountId = $accounts->create($identityId, $businessId, 'bluesky', 'jj.bsky.social', null, 'TEST_BLUESKY_APP_PASSWORD');
     $createdAccountIds[] = $mastodonAccountId = $accounts->create($identityId, $businessId, 'mastodon', 'jj@fixture.example', $fixtureBase, 'TEST_MASTODON_TOKEN');

@@ -10,10 +10,12 @@ use PDO;
 /**
  * The identity registry: every person who may represent a business in public, autonomous
  * participation. A "test" identity may only be used against loopback fixtures and development
- * accounts; only a "business_representative" identity may ever be used against a real platform
- * account -- SocialAccountRepository enforces this at account-creation time, not here, but the
- * classification itself lives on this record because it is a property of the person, not of
- * any one account.
+ * accounts; only a "business_representative" identity may ever be used to register a real
+ * social account -- the `social:account:add` CLI command enforces this before calling
+ * SocialAccountRepository::create(), not here, but the classification itself lives on this
+ * record because it is a property of the person, not of any one account. `promote()` is the
+ * only way a "test" identity becomes eligible: the owner must supply a real bio, never a
+ * placeholder.
  */
 final class IdentityRepository
 {
@@ -65,6 +67,23 @@ final class IdentityRepository
         if ($statement->rowCount() !== 1) {
             throw new DomainException("No identity is registered with id: {$identityId}");
         }
+    }
+
+    /** Marks a "test" identity eligible to register a real social account, with a real bio to match -- never a placeholder, and never reversed by this record (a promoted identity stays promoted; suspend() is how to stop using one). */
+    public function promote(int $identityId, string $bio): void
+    {
+        if (trim($bio) === '') {
+            throw new DomainException('A promoted identity needs a real bio, not an empty one.');
+        }
+        $identity = $this->findById($identityId);
+        if ($identity === null) {
+            throw new DomainException("No identity is registered with id: {$identityId}");
+        }
+
+        $statement = $this->db->prepare(
+            "UPDATE identities SET classification = 'business_representative', bio = ? WHERE id = ?",
+        );
+        $statement->execute([$bio, $identityId]);
     }
 
     /** @return array<string, mixed>|null */

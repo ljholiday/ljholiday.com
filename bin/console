@@ -990,6 +990,19 @@ $commands = [
         return 0;
     },
 
+    'identity:promote' => static function (array $args) use ($app): int {
+        [$identityId, $bio] = $args + [null, null];
+        if ($identityId === null || $bio === null) {
+            fwrite(STDERR, "Usage: identity:promote IDENTITY_ID BIO\n");
+
+            return 64;
+        }
+        $app->container()->get(\LjHoliday\App\Business\IdentityRepository::class)->promote((int) $identityId, $bio);
+        echo "Identity #{$identityId} is now business_representative; it may register a real social account.\n";
+
+        return 0;
+    },
+
     'identity:affiliate' => static function (array $args) use ($app): int {
         [$identityId, $businessSlug, $role] = $args + [null, null, 'representative'];
         if ($identityId === null || $businessSlug === null) {
@@ -1023,6 +1036,17 @@ $commands = [
         $business = $app->container()->get(\LjHoliday\App\Business\BusinessRepository::class)->findBySlug($businessSlug);
         if ($business === null) {
             fwrite(STDERR, "No business with slug: {$businessSlug}\n");
+
+            return 1;
+        }
+        $identity = $app->container()->get(\LjHoliday\App\Business\IdentityRepository::class)->findById((int) $identityId);
+        if ($identity === null) {
+            fwrite(STDERR, "No identity with id: {$identityId}\n");
+
+            return 1;
+        }
+        if ($identity['classification'] !== 'business_representative') {
+            fwrite(STDERR, "Identity #{$identityId} is classification={$identity['classification']}; only a business_representative identity may register a real social account. Run identity:promote first.\n");
 
             return 1;
         }
