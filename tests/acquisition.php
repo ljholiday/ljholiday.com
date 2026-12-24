@@ -100,11 +100,19 @@ $createdCommunityIds = [];
 
 $originalListeningEnabled = null;
 $originalPublicationEnabled = null;
+$settings = $app->container()->get(\LjHoliday\App\Business\OperationalSettings::class);
+$originalSuspended = $settings->isSuspended();
 
 $cleanup = static function () use (
     &$createdBusinessIds, &$createdIdentityIds, &$createdAccountIds, &$createdObjectiveIds, &$createdCommunityIds,
     &$originalListeningEnabled, &$originalPublicationEnabled, $pdo, $fixtureDir, $fixtureProcess,
+    $settings, $originalSuspended,
 ): void {
+    if ($originalSuspended) {
+        $settings->suspend();
+    } else {
+        $settings->resume();
+    }
     $pdo->prepare('DELETE FROM referral_conversions WHERE referral_id IN (SELECT id FROM referrals WHERE business_id IN (SELECT id FROM businesses WHERE slug LIKE "test_acq_%"))')->execute();
     $pdo->prepare('DELETE FROM referrals WHERE business_id IN (SELECT id FROM businesses WHERE slug LIKE "test_acq_%")')->execute();
     $pdo->prepare('DELETE FROM social_conversations WHERE business_id IN (SELECT id FROM businesses WHERE slug LIKE "test_acq_%")')->execute();
@@ -144,6 +152,7 @@ $cleanup = static function () use (
 };
 
 try {
+    $settings->resume();
     $businesses = $app->container()->get(BusinessRepository::class);
     $identities = $app->container()->get(IdentityRepository::class);
     $accounts = $app->container()->get(SocialAccountRepository::class);
@@ -580,7 +589,6 @@ try {
     $check($unknownReferralBusinessThrew, 'create_referral_link refuses an unknown business_id');
 
     // --- 12g: real delivery through the dispatcher and its two task handlers ---
-    $settings = $app->container()->get(\LjHoliday\App\Business\OperationalSettings::class);
     $activity = $app->container()->get(\LjHoliday\App\Business\ActivityLog::class);
     $queue = $app->container()->get(TaskQueue::class);
     $publishHandler = $app->container()->get(SocialPublishHandler::class);
