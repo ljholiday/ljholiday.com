@@ -51,10 +51,27 @@ jobs:
         run: composer install --no-interaction --prefer-dist
 
       - name: Write CI .env
+        # A minimal .env, not a copy of .env.example: several tests (tests/agent.php,
+        # tests/model_router.php) deliberately exercise the legacy AI_* fallback that only
+        # applies while the newer MODEL_FRONTIER_*/ANTHROPIC_* keys are genuinely absent --
+        # true of this laptop's own dev .env, never true of .env.example, which documents
+        # every key (most intentionally blank) rather than omitting the ones a real minimal
+        # deployment never sets. Copying it verbatim made those keys present-but-blank, which
+        # config.php's fallback chains correctly treat as a real, final value, never falling
+        # through to the legacy override the tests set at runtime.
         run: |
-          cp .env.example .env
-          sed -i 's/^APP_ENV=.*/APP_ENV=development/' .env
-          sed -i 's/^DB_PASSWORD=.*/DB_PASSWORD=ci_test_password/' .env
+          cat > .env <<'ENV'
+          APP_NAME="Lonn Holiday"
+          APP_ENV=development
+          APP_DEBUG=true
+          APP_URL=https://ljholiday.local
+          DB_HOST=127.0.0.1
+          DB_PORT=3306
+          DB_DATABASE=ljholiday
+          DB_USERNAME=ljholiday
+          DB_PASSWORD=ci_test_password
+          DB_CHARSET=utf8mb4
+          ENV
 
       - name: Wait for MySQL
         run: |
