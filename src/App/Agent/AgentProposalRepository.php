@@ -43,6 +43,8 @@ final class AgentProposalRepository
         float $totalCapitalCents,
         float $otherCommittedTotalCents,
         ?int $objectiveId = null,
+        ?string $functionalArea = null,
+        ?string $modelTier = null,
     ): int {
         $lock = $this->db->prepare('SELECT GET_LOCK(?, 5)');
         $lock->execute([self::BUDGET_LOCK_NAME]);
@@ -73,10 +75,10 @@ final class AgentProposalRepository
             }
 
             $insert = $this->db->prepare(
-                "INSERT INTO agent_proposals (task_type, objective_id, context, provider, model, cost_cents, status)
-                 VALUES (?, ?, ?, ?, '', ?, 'proposed')",
+                "INSERT INTO agent_proposals (task_type, functional_area, objective_id, context, provider, model_tier, model, cost_cents, status)
+                 VALUES (?, ?, ?, ?, ?, ?, '', ?, 'proposed')",
             );
-            $insert->execute([$taskType, $objectiveId, json_encode($context, JSON_THROW_ON_ERROR), $provider, $estimatedMaxCostCents]);
+            $insert->execute([$taskType, $functionalArea, $objectiveId, json_encode($context, JSON_THROW_ON_ERROR), $provider, $modelTier, $estimatedMaxCostCents]);
 
             return (int) $this->db->lastInsertId();
         } finally {
@@ -254,5 +256,71 @@ final class AgentProposalRepository
         $statement->execute();
 
         return $statement->fetchAll();
+    }
+
+    /**
+     * This functional area's own proposal history, most recent first -- what a per-area
+     * reasoning handler needs to see its own prior rejections and failures, and the sole
+     * source used to detect that area's own repeated equivalent rejections, exactly as
+     * recentForObjective() already does for objectives.
+     *
+     * @return list<array<string, mixed>>
+     */
+    public function recentForArea(string $areaKey, int $limit = 10): array
+    {
+        $statement = $this->db->prepare('SELECT * FROM agent_proposals WHERE functional_area = ? ORDER BY id DESC LIMIT ?');
+        $statement->bindValue(1, $areaKey, PDO::PARAM_STR);
+        $statement->bindValue(2, $limit, PDO::PARAM_INT);
+        $statement->execute();
+
+        return $statement->fetchAll();
+    }
+
+    /** Sum of today's settled proposal cost for one functional area, in cents -- what FunctionalAreaBudget compares against that area's own share of the daily ceiling. */
+    public function costTodayCentsForArea(string $areaKey): float
+    {
+        $statement = $this->db->prepare(
+            "SELECT COALESCE(SUM(cost_cents), 0) FROM agent_proposals
+             WHERE functional_area = ? AND status != 'proposed' AND DATE(created_at) = CURDATE()",
+        );
+        $statement->execute([$areaKey]);
+
+        return (float) $statement->fetchColumn();
+    }
+
+    /**
+     * Today's and all-time settled cost and call counts broken down by model_tier
+     * (frontier/cheap/in_house), plus, for the cheap tier specifically, how many of its calls
+     * failed -- the per-tier consumption/throughput/failure reporting the owner asked for.
+     *
+     * @return array<string, array{today_cost_cents: float, all_time_cost_cents: float, today_calls: int, all_time_calls: int, all_time_failed_calls: int}>
+     */
+    public function tierBreakdown(): array
+    {
+        $statement = $this->db->query(
+            "SELECT
+                COALESCE(model_tier, 'unknown') AS tier,
+                SUM(CASE WHEN status != 'proposed' AND DATE(created_at) = CURDATE() THEN cost_cents ELSE 0 END) AS today_cost_cents,
+                SUM(CASE WHEN status != 'proposed' THEN cost_cents ELSE 0 END) AS all_time_cost_cents,
+                SUM(CASE WHEN status != 'proposed' AND DATE(created_at) = CURDATE() THEN 1 ELSE 0 END) AS today_calls,
+                SUM(CASE WHEN status != 'proposed' THEN 1 ELSE 0 END) AS all_time_calls,
+                SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) AS all_time_failed_calls
+             FROM agent_proposals
+             WHERE model_tier IS NOT NULL
+             GROUP BY tier",
+        );
+
+        $breakdown = [];
+        foreach ($statement->fetchAll() as $row) {
+            $breakdown[$row['tier']] = [
+                'today_cost_cents' => (float) $row['today_cost_cents'],
+                'all_time_cost_cents' => (float) $row['all_time_cost_cents'],
+                'today_calls' => (int) $row['today_calls'],
+                'all_time_calls' => (int) $row['all_time_calls'],
+                'all_time_failed_calls' => (int) $row['all_time_failed_calls'],
+            ];
+        }
+
+        return $breakdown;
     }
 }

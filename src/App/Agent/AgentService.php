@@ -52,16 +52,30 @@ final class AgentService
      *     provider/model that accepts image input; their cost is reserved and settled through
      *     this exact same ai_daily_budget_cents/total_operating_capital_cents reservation as
      *     everything else -- there is no separate budget pool for visual reasoning
+     * @param ?string $functionalArea which business function this call belongs to (Phase 13),
+     *     recorded on the proposal for its own spend-share accounting; null for a call made
+     *     outside that accounting (e.g. the CLI or a test), never guessed from $taskType
+     * @param array<int, string>|null $allowedActions restricts the action catalog the model is
+     *     shown to this subset (a functional-area handler's own allowed actions); null shows
+     *     every action_type, the historical, unrestricted default
      */
-    public function act(string $taskType, string $prompt, array $context, ModelTier $tier = ModelTier::Frontier, ?int $objectiveId = null, array $images = []): array
-    {
+    public function act(
+        string $taskType,
+        string $prompt,
+        array $context,
+        ModelTier $tier = ModelTier::Frontier,
+        ?int $objectiveId = null,
+        array $images = [],
+        ?string $functionalArea = null,
+        ?array $allowedActions = null,
+    ): array {
         if ($this->settings->isSuspended()) {
             throw new DomainException('The owner has suspended discretionary activity.');
         }
 
         $provider = $this->router->clientFor($tier);
 
-        $estimatedMaxCostCents = $provider->estimateMaxCostCents($prompt, $context, $images);
+        $estimatedMaxCostCents = $provider->estimateMaxCostCents($prompt, $context, $images, $allowedActions);
 
         $dailyBudgetCents = (float) $this->settings->get('ai_daily_budget_cents', '0');
         $totalCapitalCents = (float) $this->settings->get('total_operating_capital_cents', '0');
@@ -80,10 +94,12 @@ final class AgentService
             $totalCapitalCents,
             $ledgerExpenseCents + $administrativeCostCents,
             $objectiveId,
+            $functionalArea,
+            $tier->key(),
         );
 
         try {
-            $proposal = $provider->propose($taskType, $prompt, $context, $images);
+            $proposal = $provider->propose($taskType, $prompt, $context, $images, $allowedActions);
         } catch (AiProviderUncertainException $error) {
             // No response reached us at all: billing is genuinely unknown, not zero. Leave
             // cost_cents exactly as reserve() set it (the worst-case estimate) rather than

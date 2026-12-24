@@ -37,25 +37,25 @@ final class OllamaProvider implements AiProvider
         return 'ollama';
     }
 
-    public function estimateMaxCostCents(string $prompt, array $context, array $images = []): float
+    public function estimateMaxCostCents(string $prompt, array $context, array $images = [], ?array $allowedActions = null): float
     {
         $this->pricing->assertValid('Ollama');
 
-        $estimatedInputTokens = (int) ceil(strlen($this->requestBody($prompt, $context, [])) / self::CHARS_PER_TOKEN_ESTIMATE)
+        $estimatedInputTokens = (int) ceil(strlen($this->requestBody($prompt, $context, [], $allowedActions)) / self::CHARS_PER_TOKEN_ESTIMATE)
             + count($images) * (int) ($this->config['image_tokens_per_image'] ?? 1500);
         $maxOutputTokens = (int) $this->config['max_tokens'];
 
         return $this->pricing->costCents($estimatedInputTokens, 0, $maxOutputTokens);
     }
 
-    public function propose(string $taskType, string $prompt, array $context, array $images = []): array
+    public function propose(string $taskType, string $prompt, array $context, array $images = [], ?array $allowedActions = null): array
     {
         if (trim($this->config['base_url']) === '') {
             throw new RuntimeException('Ollama is not configured: set OLLAMA_URL.');
         }
         $this->pricing->assertValid('Ollama');
 
-        $body = $this->requestBody($prompt, $context, $images);
+        $body = $this->requestBody($prompt, $context, $images, $allowedActions);
 
         $curl = curl_init(rtrim($this->config['base_url'], '/') . '/api/chat');
         curl_setopt_array($curl, [
@@ -132,7 +132,7 @@ final class OllamaProvider implements AiProvider
      * @param array<string, mixed> $context
      * @param list<string> $images data: URIs, e.g. "data:image/jpeg;base64,...."
      */
-    private function requestBody(string $prompt, array $context, array $images): string
+    private function requestBody(string $prompt, array $context, array $images, ?array $allowedActions = null): string
     {
         $userMessage = ['role' => 'user', 'content' => $prompt . "\n\nContext:\n" . json_encode($context, JSON_THROW_ON_ERROR)];
         if ($images !== []) {
@@ -147,7 +147,7 @@ final class OllamaProvider implements AiProvider
             'model' => $this->config['model'],
             'stream' => false,
             'messages' => [
-                ['role' => 'system', 'content' => ProposalContract::systemPrompt($this->artifactGenerators)],
+                ['role' => 'system', 'content' => ProposalContract::systemPrompt($this->artifactGenerators, $allowedActions)],
                 $userMessage,
             ],
             'options' => ['num_predict' => $this->config['max_tokens']],

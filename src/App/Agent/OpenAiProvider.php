@@ -37,7 +37,7 @@ final class OpenAiProvider implements AiProvider
         return 'openai';
     }
 
-    public function estimateMaxCostCents(string $prompt, array $context, array $images = []): float
+    public function estimateMaxCostCents(string $prompt, array $context, array $images = [], ?array $allowedActions = null): float
     {
         $this->pricing->assertValid('OpenAI');
 
@@ -46,21 +46,21 @@ final class OpenAiProvider implements AiProvider
         // never fed through that same heuristic -- it would either wildly over- or
         // under-estimate depending on image size, for no real benefit over a flat per-image
         // conservative figure.
-        $estimatedInputTokens = (int) ceil(strlen($this->requestBody($prompt, $context, [])) / self::CHARS_PER_TOKEN_ESTIMATE)
+        $estimatedInputTokens = (int) ceil(strlen($this->requestBody($prompt, $context, [], $allowedActions)) / self::CHARS_PER_TOKEN_ESTIMATE)
             + count($images) * (int) ($this->config['image_tokens_per_image'] ?? 1500);
         $maxOutputTokens = (int) $this->config['max_tokens'];
 
         return $this->pricing->costCents($estimatedInputTokens, 0, $maxOutputTokens);
     }
 
-    public function propose(string $taskType, string $prompt, array $context, array $images = []): array
+    public function propose(string $taskType, string $prompt, array $context, array $images = [], ?array $allowedActions = null): array
     {
         if ($this->config['api_key'] === '') {
             throw new RuntimeException('OpenAI is not configured: set OPENAI_API_KEY.');
         }
         $this->pricing->assertValid('OpenAI');
 
-        $body = $this->requestBody($prompt, $context, $images);
+        $body = $this->requestBody($prompt, $context, $images, $allowedActions);
 
         $curl = curl_init(rtrim($this->config['base_url'], '/') . '/v1/responses');
         curl_setopt_array($curl, [
@@ -144,7 +144,7 @@ final class OpenAiProvider implements AiProvider
      * @param array<string, mixed> $context
      * @param list<string> $images
      */
-    private function requestBody(string $prompt, array $context, array $images): string
+    private function requestBody(string $prompt, array $context, array $images, ?array $allowedActions = null): string
     {
         $text = $prompt . "\n\nContext:\n" . json_encode($context, JSON_THROW_ON_ERROR);
         $userContent = $images === []
@@ -157,7 +157,7 @@ final class OpenAiProvider implements AiProvider
         return json_encode([
             'model' => $this->config['model'],
             'input' => [
-                ['role' => 'system', 'content' => ProposalContract::systemPrompt($this->artifactGenerators)],
+                ['role' => 'system', 'content' => ProposalContract::systemPrompt($this->artifactGenerators, $allowedActions)],
                 ['role' => 'user', 'content' => $userContent],
             ],
             'max_output_tokens' => $this->config['max_tokens'],

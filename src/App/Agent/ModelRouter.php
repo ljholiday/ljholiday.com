@@ -34,6 +34,17 @@ final class ModelRouter
             ?? new UnavailableAiProvider();
     }
 
+    /**
+     * Whether $tier itself resolves to a real provider, with no fallback to frontier --
+     * distinct from clientFor(), which a caller that must never let a bulk/cheap workload
+     * silently re-price itself at frontier rates (Phase 13's discovery triage) checks first,
+     * skipping the work entirely rather than ever letting it ride clientFor()'s own fallback.
+     */
+    public function isDirectlyConfigured(ModelTier $tier): bool
+    {
+        return $this->tierProvider($tier) !== null;
+    }
+
     private function tierProvider(ModelTier $tier): ?AiProvider
     {
         $tierConfig = (array) ($this->config['tiers'][$tier->key()] ?? []);
