@@ -65,7 +65,17 @@ final class AdminDashboardController
         private readonly SocialPublicationRepository $publications,
         private readonly CommunityRepository $communities,
         private readonly ReferralRepository $referrals,
+        private readonly \LjHoliday\App\Agent\FunctionalAreaRepository $functionalAreas,
     ) {
+    }
+
+    /** @return list<string> */
+    private function functionalAreaTaskTypes(): array
+    {
+        return array_map(
+            static fn (string $areaKey): string => 'agent.reason.' . $areaKey,
+            \LjHoliday\App\Agent\FunctionalAreaRepository::AREA_KEYS,
+        );
     }
 
     public function financials(Request $request): Response
@@ -129,8 +139,8 @@ final class AdminDashboardController
             'csrfToken' => $this->session->csrfToken(),
             'active' => $page,
             'operating' => !$this->settings->isSuspended(),
-            'lastReasonedAt' => $this->objectives->lastReasonedAt(),
-            'nextReasonedAt' => $this->tasks->nextRunAt('agent.reason'),
+            'lastReasonedAt' => $this->functionalAreas->lastReasonedAt(),
+            'nextReasonedAt' => $this->tasks->nextRunAtForTypes($this->functionalAreaTaskTypes()),
             'ownerTimezone' => $this->settings->ownerTimezone(),
         ], $data)));
     }

@@ -6,16 +6,16 @@ declare(strict_types=1);
  * The end-to-end acceptance demonstration: starting from nothing but a business objective,
  * authorized operating limits and simulated external services, the application itself must
  * connect research, opportunity evaluation, product creation, pricing, publication and a real
- * sale into one functioning commercial operation -- driven entirely
- * through the real scheduled dispatcher (AgentReasoningHandler, the same handler queue:work
- * runs on a cron schedule), never by this test calling individual agent actions with
- * hand-picked payloads.
+ * sale into one functioning commercial operation -- driven entirely through the real scheduled
+ * dispatcher (the market_research, product_development and business_strategy functional-area
+ * reasoning handlers, the same handlers queue:work runs on a cron schedule), never by this test
+ * calling individual agent actions with hand-picked payloads.
  *
  * This test supplies no finished product, no prospective customer and no predetermined Stripe
  * Price ID. Every one of those is produced by the running application: the "AI" side is a
  * fixture (tests/fixtures/anthropic-brain-server.php) that computes its next decision from the
- * same context AgentReasoningHandler really builds, exactly standing in for what a real model's
- * response would be -- it is the fixture simulating a provider's responses, not this test
+ * same context each functional-area handler really builds, exactly standing in for what a real
+ * model's response would be -- it is the fixture simulating a provider's responses, not this test
  * dictating the agent's decisions. A loopback search fixture simulates real market conditions
  * (tests/fixtures/search-server.php); the Stripe fixture simulates real payment events.
  *
@@ -122,6 +122,7 @@ file_put_contents($fixtureDir . '/search-results.json', json_encode([
 ], JSON_THROW_ON_ERROR));
 
 use LjHoliday\App\Agent\AgentProposalRepository;
+use LjHoliday\App\Agent\FunctionalAreaRepository;
 use LjHoliday\App\Agent\ObjectiveRepository;
 use LjHoliday\App\Agent\OpportunityRepository;
 use LjHoliday\App\Agent\ResearchEvidenceRepository;
@@ -132,9 +133,14 @@ use LjHoliday\App\Business\ProductRepository;
 use LjHoliday\App\Commerce\CheckoutService;
 use LjHoliday\App\Commerce\FulfillmentService;
 use LjHoliday\App\Tasks\Dispatcher;
-use LjHoliday\App\Tasks\Handlers\AgentReasoningHandler;
+use LjHoliday\App\Tasks\Handlers\BusinessStrategyReasoningHandler;
+use LjHoliday\App\Tasks\Handlers\MarketResearchReasoningHandler;
+use LjHoliday\App\Tasks\Handlers\ProductDevelopmentReasoningHandler;
 use LjHoliday\App\Tasks\Handlers\SendOutboundMailHandler;
 use LjHoliday\App\Tasks\TaskQueue;
+
+const E2E_AREA_KEYS = ['market_research', 'product_development', 'business_strategy'];
+const E2E_TASK_TYPES = ['agent.reason.market_research', 'agent.reason.product_development', 'agent.reason.business_strategy'];
 
 $app = require dirname(__DIR__) . '/bootstrap/app.php';
 require __DIR__ . '/support.php';
@@ -159,8 +165,27 @@ $originalPublicationEnabled = $settings->get('publication_enabled', 'false');
 $objectiveId = null;
 $productSlug = null;
 
+// This run's own objective and product are deleted on cleanup, but each functional area's own
+// consecutive_failure_count is not -- a run interrupted before it could sell and retire its own
+// product (a crash, a Ctrl-C, an earlier bug) can leave an area auto-blocked from this run's own
+// rejected attempts, which would otherwise silently fail every run after it. Capture and restore
+// each of the three areas this test drives, and clear any pre-existing block before starting, so
+// this test's own result never depends on a previous run's leftover state.
+$areasRepository = $app->container()->get(FunctionalAreaRepository::class);
+$originalAreaRows = [];
+foreach (E2E_AREA_KEYS as $areaKey) {
+    $originalAreaRows[$areaKey] = $areasRepository->find($areaKey);
+}
+$pdo->prepare(
+    'UPDATE functional_areas SET consecutive_failure_count = 0, last_failure_reason = NULL WHERE area_key IN ('
+    . implode(',', array_fill(0, count(E2E_AREA_KEYS), '?')) . ')',
+)->execute(E2E_AREA_KEYS);
+
 $cleanupData = static function () use (&$objectiveId, &$productSlug, $pdo): void {
-    $pdo->prepare("DELETE FROM agent_proposals WHERE task_type = 'objective.step' AND context LIKE '%test-phase7%'")->execute();
+    $placeholders = implode(',', array_fill(0, count(E2E_TASK_TYPES), '?'));
+    $pdo->prepare(
+        "DELETE FROM agent_proposals WHERE task_type IN ({$placeholders}) AND context LIKE '%test-phase7%'",
+    )->execute(E2E_TASK_TYPES);
 
     $pdo->prepare("DELETE FROM research_evidence WHERE query LIKE 'test-phase7%'")->execute();
 
@@ -200,20 +225,31 @@ $cleanupData = static function () use (&$objectiveId, &$productSlug, $pdo): void
     }
     $pdo->prepare('DELETE FROM checkout_rate_limits WHERE hour_start = ?')->execute([gmdate('Y-m-d H:00:00')]);
 
-    // Calling the handler directly (not through a claimed, scheduled Dispatcher run outside
-    // this test) still enqueues its next run each time; collapse back to the one pending row
-    // the self-perpetuating invariant expects.
-    $keepId = $pdo->query("SELECT MAX(id) FROM tasks WHERE task_type = 'agent.reason' AND status = 'pending'")->fetchColumn();
-    if ($keepId !== false && $keepId !== null) {
-        $pdo->prepare("DELETE FROM tasks WHERE task_type = 'agent.reason' AND status = 'pending' AND id != ?")->execute([$keepId]);
+    // Calling each handler directly (not through a claimed, scheduled Dispatcher run outside
+    // this test) still enqueues its own next run each time; collapse each of the three areas'
+    // own task type back to the one pending row the self-perpetuating invariant expects.
+    foreach (E2E_TASK_TYPES as $taskTypeToCollapse) {
+        $keepId = $pdo->prepare("SELECT MAX(id) FROM tasks WHERE task_type = ? AND status = 'pending'");
+        $keepId->execute([$taskTypeToCollapse]);
+        $keepId = $keepId->fetchColumn();
+        if ($keepId !== false && $keepId !== null) {
+            $pdo->prepare("DELETE FROM tasks WHERE task_type = ? AND status = 'pending' AND id != ?")->execute([$taskTypeToCollapse, $keepId]);
+        }
     }
 };
 $cleanup = static function () use (
     $cleanupData, $fixtureDir, $stripeDir, $spoolDir, $processes,
     $settings, $originalSuspended, $originalDailyBudget, $originalTotalCapital,
-    $originalResearchEnabled, $originalPublicationEnabled,
+    $originalResearchEnabled, $originalPublicationEnabled, $pdo, $originalAreaRows,
 ): void {
     $cleanupData();
+    foreach ($originalAreaRows as $areaKey => $row) {
+        if ($row !== null) {
+            $pdo->prepare(
+                'UPDATE functional_areas SET last_reasoned_at = ?, consecutive_failure_count = ?, last_failure_reason = ? WHERE area_key = ?',
+            )->execute([$row['last_reasoned_at'], $row['consecutive_failure_count'], $row['last_failure_reason'], $areaKey]);
+        }
+    }
     if ($originalSuspended) {
         $settings->suspend();
     } else {
@@ -247,13 +283,18 @@ try {
     $proposals = $app->container()->get(AgentProposalRepository::class);
     $queue = $app->container()->get(TaskQueue::class);
     $activity = $app->container()->get(ActivityLog::class);
-    $reasoner = $app->container()->get(AgentReasoningHandler::class);
+    $areas = $app->container()->get(FunctionalAreaRepository::class);
+    $marketResearchReasoner = $app->container()->get(MarketResearchReasoningHandler::class);
+    $productDevelopmentReasoner = $app->container()->get(ProductDevelopmentReasoningHandler::class);
+    $businessStrategyReasoner = $app->container()->get(BusinessStrategyReasoningHandler::class);
     $mailSender = $app->container()->get(SendOutboundMailHandler::class);
     $checkout = $app->container()->get(CheckoutService::class);
     $fulfillment = $app->container()->get(FulfillmentService::class);
 
     $dispatcher = new Dispatcher($pdo, $queue, $settings, $activity, [
-        $reasoner->type() => $reasoner,
+        $marketResearchReasoner->type() => $marketResearchReasoner,
+        $productDevelopmentReasoner->type() => $productDevelopmentReasoner,
+        $businessStrategyReasoner->type() => $businessStrategyReasoner,
         $mailSender->type() => $mailSender,
     ]);
 
@@ -270,14 +311,16 @@ try {
     $objectiveId = $objectives->create('test-phase7: build and sell a small digital product line', 5);
     $productSlug = 'fixture-ebook-' . $objectiveId;
 
-    $tick = static function () use ($pdo, $objectiveId, $dispatcher): void {
-        // Makes this objective due again and its tasks claimable right now -- accelerating the
-        // real schedule for a test, not instructing any business decision. agent.reason is the
-        // one global, self-perpetuating reasoning clock every objective shares (never one row
-        // per objective), so accelerating it is accelerating the shared clock itself, not
-        // another objective's own data.
-        $pdo->prepare('UPDATE objectives SET last_reasoned_at = NULL WHERE id = ?')->execute([$objectiveId]);
-        $pdo->exec("UPDATE tasks SET run_at = NOW() WHERE task_type = 'agent.reason' AND status = 'pending'");
+    $tick = static function () use ($pdo, $dispatcher): void {
+        // Makes every functional area due again and its own task claimable right now --
+        // accelerating the real schedule for a test, not instructing any business decision.
+        // Each area's own cooldown lives on functional_areas (one shared clock per area, never
+        // one row per objective), so clearing all three is clearing the shared clocks
+        // themselves, not any objective's own data.
+        $placeholders = implode(',', array_fill(0, count(E2E_AREA_KEYS), '?'));
+        $pdo->prepare("UPDATE functional_areas SET last_reasoned_at = NULL WHERE area_key IN ({$placeholders})")->execute(E2E_AREA_KEYS);
+        $taskPlaceholders = implode(',', array_fill(0, count(E2E_TASK_TYPES), '?'));
+        $pdo->prepare("UPDATE tasks SET run_at = NOW() WHERE task_type IN ({$taskPlaceholders}) AND status = 'pending'")->execute(E2E_TASK_TYPES);
         $dispatcher->run();
     };
 

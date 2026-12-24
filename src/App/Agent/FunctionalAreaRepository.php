@@ -66,6 +66,20 @@ final class FunctionalAreaRepository
         return $area !== null ? (int) $area['consecutive_failure_count'] : 0;
     }
 
+    /**
+     * Blocks an area outright, the same way three consecutive thrown reasoning failures do, but
+     * for the other trigger that can reach this state: three consecutive equivalent rejections,
+     * which never throw and so never reach recordReasoningFailure() on their own. Shared ground
+     * for both triggers is this one column -- GREATEST() only raises it, never lowers a streak
+     * a concurrent failure may already have advanced further.
+     */
+    public function block(string $areaKey, int $atLeastFailureCount, string $reason): void
+    {
+        $this->db->prepare(
+            'UPDATE functional_areas SET consecutive_failure_count = GREATEST(consecutive_failure_count, ?), last_failure_reason = ? WHERE area_key = ?',
+        )->execute([$atLeastFailureCount, $reason, $areaKey]);
+    }
+
     /** The most recent reasoning cycle across every area, or null if none has ever reasoned yet -- the admin dashboard's "last cycle" display. */
     public function lastReasonedAt(): ?string
     {

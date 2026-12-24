@@ -161,6 +161,29 @@ final class TaskQueue
         return $runAt === false ? null : $runAt;
     }
 
+    /**
+     * The earliest pending run_at across several task types at once -- Phase 13's five
+     * functional-area reasoning tasks are independently scheduled, so "when does the agent
+     * next reason about anything" is a minimum across all five, not one single value.
+     *
+     * @param list<string> $taskTypes
+     */
+    public function nextRunAtForTypes(array $taskTypes): ?string
+    {
+        if ($taskTypes === []) {
+            return null;
+        }
+
+        $placeholders = implode(',', array_fill(0, count($taskTypes), '?'));
+        $statement = $this->db->prepare(
+            "SELECT run_at FROM tasks WHERE task_type IN ({$placeholders}) AND status = 'pending' ORDER BY run_at ASC LIMIT 1",
+        );
+        $statement->execute($taskTypes);
+        $runAt = $statement->fetchColumn();
+
+        return $runAt === false ? null : $runAt;
+    }
+
     /** @return list<array<string, mixed>> */
     public function recentFailed(int $limit = 10): array
     {

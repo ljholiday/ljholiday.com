@@ -14,13 +14,14 @@ $_ENV['AI_MODEL'] = 'claude-test-fixture';
 $_ENV['AI_INPUT_PRICE_CENTS_PER_1K'] = '1';
 $_ENV['AI_OUTPUT_PRICE_CENTS_PER_1K'] = '2';
 
+use LjHoliday\App\Agent\FunctionalAreaRepository;
 use LjHoliday\App\Agent\ObjectiveRepository;
 use LjHoliday\App\Business\ActivityLog;
 use LjHoliday\App\Business\LedgerRepository;
 use LjHoliday\App\Business\OperationalSettings;
 use LjHoliday\App\Business\OwnerNotificationService;
 use LjHoliday\App\Communications\Mailer;
-use LjHoliday\App\Tasks\Handlers\AgentReasoningHandler;
+use LjHoliday\App\Tasks\Handlers\BusinessStrategyReasoningHandler;
 use LjHoliday\App\Tasks\Handlers\OwnerNotificationDailyHandler;
 use LjHoliday\App\Tasks\Handlers\OwnerNotificationImmediateHandler;
 use LjHoliday\App\Tasks\Handlers\OwnerNotificationSixHourlyHandler;
@@ -62,12 +63,16 @@ $settings = $app->container()->get(OperationalSettings::class);
 $ledger = $app->container()->get(LedgerRepository::class);
 $objectives = $app->container()->get(ObjectiveRepository::class);
 $proposals = $app->container()->get(\LjHoliday\App\Agent\AgentProposalRepository::class);
+$areas = $app->container()->get(FunctionalAreaRepository::class);
+$originalBusinessStrategyArea = $areas->find('business_strategy');
+$clearCooldown = static function () use ($pdo): void {
+    $pdo->prepare("UPDATE functional_areas SET last_reasoned_at = NULL WHERE area_key = 'business_strategy'")->execute();
+};
 
 $marker = 'owner-notif-test-' . bin2hex(random_bytes(8));
-$createdObjectiveIds = [];
 // Every owner_notification.* task id this run itself creates, by exact id only -- a direct
-// enqueue()/record() return value, or AgentReasoningHandler's/the six-hourly and daily
-// handlers' own "what did my last call create" getters -- never a before/after diff over the
+// enqueue()/record() return value, or a functional-area reasoning handler's own "what did my
+// last call create" getters -- never a before/after diff over the
 // shared table, which an unrelated concurrent notification (a real cron tick, a real webhook)
 // could land inside and be swept up by, and never content matching, which an unrelated real
 // occurrence of the exact same condition could equally produce. Section 7 below verifies this
@@ -119,11 +124,9 @@ try {
     $settings->set('capital_depleted_notified_for', '__owner-notif-test-sentinel__');
     $settings->set('ai_daily_budget_cents', '100000'); // plenty of daily headroom: isolate the total-capital ceiling specifically
     $settings->set('total_operating_capital_cents', (string) $proposals->costAllTimeCents());
+    $clearCooldown();
 
-    $objectiveId = $objectives->create("{$marker}: depleted-capital scenario", 1);
-    $createdObjectiveIds[] = $objectiveId;
-
-    $reasoner = $app->container()->get(AgentReasoningHandler::class);
+    $reasoner = $app->container()->get(BusinessStrategyReasoningHandler::class);
 
     $reasoner->handle([]);
     $firstDepletedTaskId = $reasoner->lastCapitalDepletedNotificationTaskId();
@@ -149,16 +152,15 @@ try {
     $check($unrelatedTaskId !== null && $unrelatedTaskId !== $firstDepletedTaskId, 'the simulated unrelated notification is a genuinely different task row');
 
     // Reasoning again at the exact same ceiling must not notify a second time. Reset this
-    // objective's cooldown first, so this call reliably reaches the ceiling check again
-    // regardless of which objective (this one or another real one, if due) triggered the
-    // first notification.
-    $pdo->prepare('UPDATE objectives SET last_reasoned_at = NULL WHERE id = ?')->execute([$objectiveId]);
+    // area's cooldown first, so this call reliably reaches the ceiling check again regardless
+    // of which area (this one or another real one, if due) triggered the first notification.
+    $clearCooldown();
     $reasoner->handle([]);
     $check($reasoner->lastCapitalDepletedNotificationTaskId() === null, 'reasoning again at the same ceiling does not notify a second time (dedup)');
 
     // Changing the ceiling to a new value (still exhausted) resets the dedup and notifies again.
     $settings->set('total_operating_capital_cents', (string) ($proposals->costAllTimeCents() + 0.01));
-    $pdo->prepare('UPDATE objectives SET last_reasoned_at = NULL WHERE id = ?')->execute([$objectiveId]);
+    $clearCooldown();
     $reasoner->handle([]);
     $thirdDepletedTaskId = $reasoner->lastCapitalDepletedNotificationTaskId();
     $check($thirdDepletedTaskId !== null, 'raising the ceiling to any new value resets the dedup and notifies again if still exhausted');
@@ -167,11 +169,12 @@ try {
     }
 
     // --- 3b. An unconfigured AI provider is itself a notified, deduplicated owner-attention
-    // event, not a buried per-objective warning: UnavailableAiProvider::estimateMaxCostCents()
+    // event, not a buried per-area warning: UnavailableAiProvider::estimateMaxCostCents()
     // throws before AgentService::act() ever reaches reserve(), so without this, the capital
     // ceiling above could never be detected either while the provider is also unresolvable. A
-    // second AgentReasoningHandler is built here with a deliberately unconfigured ModelRouter
-    // in place of the container's (real, working) one -- everything else real and shared. ---
+    // second BusinessStrategyReasoningHandler is built here with a deliberately unconfigured
+    // ModelRouter in place of the container's (real, working) one -- everything else real and
+    // shared. ---
     $unconfiguredTierConfig = [
         'enabled' => false, 'provider' => '', 'name' => '',
         'input_price_per_million' => 10.0, 'cached_input_price_per_million' => null, 'output_price_per_million' => 20.0,
@@ -193,36 +196,24 @@ try {
         $ledger,
         $app->container()->get(\LjHoliday\App\Business\AdministrativeExpenseRepository::class),
     );
-    $brokenReasoner = new AgentReasoningHandler(
+    $brokenReasoner = new BusinessStrategyReasoningHandler(
+        $areas,
         $objectives,
-        $app->container()->get(\LjHoliday\App\Agent\OpportunityRepository::class),
         $proposals,
         $brokenAgentService,
         $queue,
         $activity,
-        $ledger,
-        $app->container()->get(\LjHoliday\App\Business\ProductRepository::class),
-        $app->container()->get(\LjHoliday\App\Agent\ResearchEvidenceRepository::class),
-        $settings,
-        $app->container()->get(\LjHoliday\App\Business\AdministrativeExpenseRepository::class),
-        $app->container()->get(\LjHoliday\App\Agent\Artifacts\ArtifactGeneratorRegistry::class),
-        $app->container()->get(\LjHoliday\App\Business\SiteRepository::class),
-        $app->container()->get(\LjHoliday\App\Business\WebsiteInspectionRepository::class),
-        $app->container()->get(\LjHoliday\App\Business\ProductPresentationRepository::class),
+        $app->container()->get(\LjHoliday\App\Agent\FunctionalAreaBudget::class),
+        $app->container()->get(\LjHoliday\App\Agent\AgentReasoningGuard::class),
         $app->container()->get(\LjHoliday\App\Business\EngineeringTicketRepository::class),
-        $app->container()->get(\LjHoliday\App\Business\PageViewRepository::class),
-        $app->container()->get(\LjHoliday\App\Commerce\OrderRepository::class),
-        $app->container()->get(\LjHoliday\App\Business\BusinessRepository::class),
-        $app->container()->get(\LjHoliday\App\Business\SocialAccountRepository::class),
-        $app->container()->get(\LjHoliday\App\Business\DiscoveryRepository::class),
-        $app->container()->get(\LjHoliday\App\Business\CampaignRepository::class),
-        $app->container()->get(\LjHoliday\App\Business\CommunityRepository::class),
-        $app->container()->get(\LjHoliday\App\Business\ReferralRepository::class),
+        $app->container()->get(\LjHoliday\App\Agent\OpportunityRepository::class),
+        $app->container()->get(\LjHoliday\App\Business\ProductRepository::class),
+        $ledger,
     );
 
     $originalProviderUnavailableNotified = $settings->get('provider_unavailable_notified');
     $settings->set('provider_unavailable_notified', '0');
-    $pdo->prepare('UPDATE objectives SET last_reasoned_at = NULL WHERE id = ?')->execute([$objectiveId]);
+    $clearCooldown();
 
     $brokenReasoner->handle([]);
     $firstProviderTaskId = $brokenReasoner->lastProviderUnavailableNotificationTaskId();
@@ -232,15 +223,16 @@ try {
         $ownOwnerNotificationTaskIds[] = $firstProviderTaskId;
     }
 
-    $pdo->prepare('UPDATE objectives SET last_reasoned_at = NULL WHERE id = ?')->execute([$objectiveId]);
+    $clearCooldown();
     $brokenReasoner->handle([]);
     $check($brokenReasoner->lastProviderUnavailableNotificationTaskId() === null, 'reasoning again while still unconfigured does not notify a second time (dedup)');
 
-    // Simulates the real clear-on-success path (exercised directly in AgentReasoningHandler's
-    // own try block, not reachable from here without a real provider) to confirm dedup keys
-    // off this flag and genuinely resets, rather than ever being a one-time, permanent notice.
+    // Simulates the real clear-on-success path (exercised directly in
+    // FunctionalAreaReasoningHandler's own try block, not reachable from here without a real
+    // provider) to confirm dedup keys off this flag and genuinely resets, rather than ever
+    // being a one-time, permanent notice.
     $settings->set('provider_unavailable_notified', '0');
-    $pdo->prepare('UPDATE objectives SET last_reasoned_at = NULL WHERE id = ?')->execute([$objectiveId]);
+    $clearCooldown();
     $brokenReasoner->handle([]);
     $resetProviderTaskId = $brokenReasoner->lastProviderUnavailableNotificationTaskId();
     $check($resetProviderTaskId !== null, 'clearing the flag (as a real successful reasoning cycle does) lets a later outage notify again');
@@ -250,9 +242,9 @@ try {
 
     // --- 3c. Capital depletion and provider unavailability are identified independently when
     // both are true at once in the same reasoning cycle -- checkCapitalIndependently() runs
-    // unconditionally at the top of handle(), before the per-objective loop ever resolves (or
-    // fails to resolve) a provider, so neither condition can mask the other regardless of which
-    // is checked first. The ceiling is set to exactly the current committed total, via the same
+    // unconditionally at the top of handle(), before this area's own reasoning ever resolves
+    // (or fails to resolve) a provider, so neither condition can mask the other regardless of
+    // which is checked first. The ceiling is set to exactly the current committed total, via the same
     // formula checkCapitalIndependently() itself uses, so depletion is guaranteed regardless of
     // timing rather than inferred from an earlier scenario's leftover state. ---
     $administrativeExpenses = $app->container()->get(\LjHoliday\App\Business\AdministrativeExpenseRepository::class);
@@ -262,7 +254,7 @@ try {
     $settings->set('total_operating_capital_cents', (string) $exactCommittedTotal);
     $settings->set('capital_depleted_notified_for', '__owner-notif-test-sentinel-simultaneous__');
     $settings->set('provider_unavailable_notified', '0');
-    $pdo->prepare('UPDATE objectives SET last_reasoned_at = NULL WHERE id = ?')->execute([$objectiveId]);
+    $clearCooldown();
 
     $brokenReasoner->handle([]);
     $simultaneousDepletedTaskId = $brokenReasoner->lastCapitalDepletedNotificationTaskId();
@@ -397,8 +389,15 @@ try {
     $immediateTaskCountAfterDispatch = (int) $pdo->query("SELECT COUNT(*) FROM tasks WHERE task_type = 'owner_notification.immediate'")->fetchColumn();
     $check($immediateTaskCountAfterDispatch === $immediateTaskCountBeforeDispatch, 'a permanently-failed owner_notification task enqueues no successor through the real Dispatcher');
 } finally {
-    foreach ($createdObjectiveIds as $id) {
-        $pdo->prepare('DELETE FROM objectives WHERE id = ?')->execute([$id]);
+    if ($originalBusinessStrategyArea !== null) {
+        $pdo->prepare(
+            'UPDATE functional_areas SET last_reasoned_at = ?, consecutive_failure_count = ?, last_failure_reason = ? WHERE area_key = ?',
+        )->execute([
+            $originalBusinessStrategyArea['last_reasoned_at'],
+            $originalBusinessStrategyArea['consecutive_failure_count'],
+            $originalBusinessStrategyArea['last_failure_reason'],
+            'business_strategy',
+        ]);
     }
     $pdo->prepare("DELETE FROM activity_log WHERE summary LIKE ?")->execute(['%' . $marker . '%']);
     // The capital-depleted/provider-unavailable scenarios' own activity_log rows are

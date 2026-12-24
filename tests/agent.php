@@ -133,7 +133,6 @@ use LjHoliday\App\Communications\ConversationRepository;
 use LjHoliday\App\Communications\MessageRepository;
 use LjHoliday\App\Communications\OutboundMessageService;
 use LjHoliday\App\Communications\SuppressionRepository;
-use LjHoliday\App\Tasks\Handlers\AgentReasoningHandler;
 use LjHoliday\App\Tasks\Handlers\SendOutboundMailHandler;
 use LjHoliday\App\Tasks\TaskQueue;
 
@@ -206,10 +205,6 @@ $downloadFile = dirname(__DIR__) . '/storage/products/' . $productSlug . '.txt';
 
 $cleanupData = static function () use ($pdo, $taskType, $respondentEmail, $otherEmail, $leadEmail, $productSlug, $downloadFile): void {
     $pdo->prepare('DELETE FROM agent_proposals WHERE task_type = ?')->execute([$taskType]);
-    // AgentReasoningHandler reasons under its own fixed task_type ('objective.step'), not this
-    // suite's ad-hoc one, and now records objective_id on every such proposal -- these must go
-    // before the objectives delete below, or its FK refuses the delete.
-    $pdo->prepare("DELETE FROM agent_proposals WHERE objective_id IN (SELECT id FROM objectives WHERE description LIKE 'test-phase4-objective%')")->execute();
     $pdo->prepare('DELETE FROM suppressions WHERE email = ?')->execute([$leadEmail]);
     $pdo->prepare("DELETE FROM activity_log WHERE category = 'agent' AND summary IN (?, ?, ?)")->execute([
         'Nothing needs a response yet.', 'Should never run.', 'Scheduled step.',
@@ -519,7 +514,10 @@ try {
     $objectives = $app->container()->get(ObjectiveRepository::class);
     $products = $app->container()->get(ProductRepository::class);
     $queue = $app->container()->get(TaskQueue::class);
-    $reasoner = $app->container()->get(AgentReasoningHandler::class);
+    $areas = $app->container()->get(\LjHoliday\App\Agent\FunctionalAreaRepository::class);
+    $reasoner = $app->container()->get(\LjHoliday\App\Tasks\Handlers\MarketResearchReasoningHandler::class);
+    $originalMarketResearchArea = $areas->find('market_research');
+    $pdo->prepare("UPDATE functional_areas SET last_reasoned_at = NULL WHERE area_key = 'market_research'")->execute();
 
     $objectiveId = $objectives->create('test-phase4-objective: grow a small digital product line', 1);
     $respond($anthropicResponse([
@@ -527,22 +525,34 @@ try {
         'action_payload' => ['objective_id' => $objectiveId, 'description' => 'test-phase4-objective opportunity candidate'],
         'rationale' => 'Nothing proposed yet.',
     ]));
-    $tasksBefore = (int) $pdo->query("SELECT COUNT(*) FROM tasks WHERE task_type = 'agent.reason'")->fetchColumn();
+    $tasksBefore = (int) $pdo->query("SELECT COUNT(*) FROM tasks WHERE task_type = 'agent.reason.market_research'")->fetchColumn();
     $reasoner->handle([]);
-    $tasksAfter = (int) $pdo->query("SELECT COUNT(*) FROM tasks WHERE task_type = 'agent.reason'")->fetchColumn();
+    $tasksAfter = (int) $pdo->query("SELECT COUNT(*) FROM tasks WHERE task_type = 'agent.reason.market_research'")->fetchColumn();
     $check($tasksAfter > $tasksBefore, 'scheduled reasoning re-enqueues its own next run, same as the other recurring tasks');
 
     $createdOpportunity = $opportunities->allForObjective($objectiveId);
     $check($createdOpportunity !== [] && str_contains($createdOpportunity[0]['description'], 'test-phase4-objective'), 'scheduled reasoning took a real bounded step on a due objective without any CLI invocation');
 
-    $objectiveRow = $objectives->find($objectiveId);
-    $check($objectiveRow['last_reasoned_at'] !== null, 'a reasoned-about objective records when it was last reasoned about, for the cooldown');
+    $marketResearchArea = $areas->find('market_research');
+    $check($marketResearchArea['last_reasoned_at'] !== null, 'a reasoned-about functional area records when it was last reasoned about, for the cooldown');
 
     $opportunities->evaluate($createdOpportunity[0]['id'], 80, 'test', 'approved');
     $countBefore = count($proposals->recent(50));
-    $reasoner->handle([]); // immediately again: the cooldown should skip this objective
+    $reasoner->handle([]); // immediately again: the cooldown should skip this area
     $countAfter = count($proposals->recent(50));
-    $check($countAfter === $countBefore, 'an objective reasoned about within the cooldown window is skipped on the next scheduled run');
+    $check($countAfter === $countBefore, 'an area reasoned about within the cooldown window is skipped on the next scheduled run');
+
+    if ($originalMarketResearchArea !== null) {
+        $pdo->prepare(
+            'UPDATE functional_areas SET last_reasoned_at = ?, consecutive_failure_count = ?, last_failure_reason = ? WHERE area_key = ?',
+        )->execute([
+            $originalMarketResearchArea['last_reasoned_at'],
+            $originalMarketResearchArea['consecutive_failure_count'],
+            $originalMarketResearchArea['last_failure_reason'],
+            'market_research',
+        ]);
+    }
+    $pdo->prepare("DELETE FROM agent_proposals WHERE task_type = 'agent.reason.market_research'")->execute();
 
     // --- 18. Commercial research: a real search is run, each result's own source page is actually retrieved, and both are persisted as evidence ---
     $researchObjectiveId = $objectives->create('test-phase4-objective: research-backed line', 1);
@@ -612,6 +622,7 @@ try {
             $app->container()->get(\LjHoliday\App\Business\CampaignRepository::class),
             $app->container()->get(\LjHoliday\App\Acquisition\PublicationService::class),
             $app->container()->get(\LjHoliday\App\Business\ReferralRepository::class),
+            $app->container()->get(\LjHoliday\App\Agent\FunctionalAreaRepository::class),
         ),
         $settings,
         $activity,

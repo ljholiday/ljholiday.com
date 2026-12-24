@@ -151,6 +151,12 @@ final class ProposalContract
                 . 'someone who has not already reached out: a reply to an already-public, '
                 . 'already-evaluated discovery; refused if the discovery\'s community is marked '
                 . '"avoid" or it already has a response',
+            'reallocate_resources' => 'reallocate_resources {"percentages": {"acquisition": '
+                . 'number, "market_research": number, "product_development": number, '
+                . '"business_strategy": number, "site_maintenance": number}, "rationale": '
+                . 'string} -- changes every functional area\'s own share of the daily AI budget '
+                . 'at once; the five percentages must sum to exactly 100, and rationale must be '
+                . 'grounded in real spend-vs-outcome data, never a guess',
         ];
     }
 

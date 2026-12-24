@@ -289,6 +289,40 @@ final class AgentProposalRepository
     }
 
     /**
+     * Today's and all-time settled cost and call counts broken down by functional_area -- the
+     * real spend-vs-allocation data business_strategy's own reallocate_resources decision is
+     * based on, and what the admin dashboard's per-area table shows the owner.
+     *
+     * @return array<string, array{today_cost_cents: float, all_time_cost_cents: float, today_calls: int, all_time_calls: int}>
+     */
+    public function areaBreakdown(): array
+    {
+        $statement = $this->db->query(
+            "SELECT
+                functional_area AS area,
+                SUM(CASE WHEN status != 'proposed' AND DATE(created_at) = CURDATE() THEN cost_cents ELSE 0 END) AS today_cost_cents,
+                SUM(CASE WHEN status != 'proposed' THEN cost_cents ELSE 0 END) AS all_time_cost_cents,
+                SUM(CASE WHEN status != 'proposed' AND DATE(created_at) = CURDATE() THEN 1 ELSE 0 END) AS today_calls,
+                SUM(CASE WHEN status != 'proposed' THEN 1 ELSE 0 END) AS all_time_calls
+             FROM agent_proposals
+             WHERE functional_area IS NOT NULL
+             GROUP BY area",
+        );
+
+        $breakdown = [];
+        foreach ($statement->fetchAll() as $row) {
+            $breakdown[$row['area']] = [
+                'today_cost_cents' => (float) $row['today_cost_cents'],
+                'all_time_cost_cents' => (float) $row['all_time_cost_cents'],
+                'today_calls' => (int) $row['today_calls'],
+                'all_time_calls' => (int) $row['all_time_calls'],
+            ];
+        }
+
+        return $breakdown;
+    }
+
+    /**
      * Today's and all-time settled cost and call counts broken down by model_tier
      * (frontier/cheap/in_house), plus, for the cheap tier specifically, how many of its calls
      * failed -- the per-tier consumption/throughput/failure reporting the owner asked for.

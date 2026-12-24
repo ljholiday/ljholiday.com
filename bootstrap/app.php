@@ -51,7 +51,6 @@ use LjHoliday\App\Communications\OutboundMessageService;
 use LjHoliday\App\Communications\SuppressionRepository;
 use LjHoliday\App\Controller\AdminAuthController;
 use LjHoliday\App\Database\Connection;
-use LjHoliday\App\Tasks\Handlers\AgentReasoningHandler;
 use LjHoliday\App\Tasks\Handlers\IngestMailHandler;
 use LjHoliday\App\Tasks\Handlers\ReconcileShelfpressHandler;
 use LjHoliday\App\Tasks\TaskQueue;
@@ -165,6 +164,7 @@ $app->container()->bind(AgentActionExecutor::class, static function (Container $
         $c->get(\LjHoliday\App\Business\CampaignRepository::class),
         $c->get(\LjHoliday\App\Acquisition\PublicationService::class),
         $c->get(\LjHoliday\App\Business\ReferralRepository::class),
+        $c->get(\LjHoliday\App\Agent\FunctionalAreaRepository::class),
     );
 });
 $app->container()->bind(AgentService::class, static function (Container $c): AgentService {
@@ -229,35 +229,6 @@ $app->container()->bind(ReconcileShelfpressHandler::class, static function (Cont
         $c->get(ActivityLog::class),
     );
 });
-$app->container()->bind(AgentReasoningHandler::class, static function (Container $c): AgentReasoningHandler {
-    return new AgentReasoningHandler(
-        $c->get(ObjectiveRepository::class),
-        $c->get(OpportunityRepository::class),
-        $c->get(AgentProposalRepository::class),
-        $c->get(AgentService::class),
-        $c->get(TaskQueue::class),
-        $c->get(ActivityLog::class),
-        $c->get(LedgerRepository::class),
-        $c->get(ProductRepository::class),
-        $c->get(ResearchEvidenceRepository::class),
-        $c->get(OperationalSettings::class),
-        $c->get(AdministrativeExpenseRepository::class),
-        $c->get(ArtifactGeneratorRegistry::class),
-        $c->get(SiteRepository::class),
-        $c->get(WebsiteInspectionRepository::class),
-        $c->get(ProductPresentationRepository::class),
-        $c->get(EngineeringTicketRepository::class),
-        $c->get(PageViewRepository::class),
-        $c->get(\LjHoliday\App\Commerce\OrderRepository::class),
-        $c->get(\LjHoliday\App\Business\BusinessRepository::class),
-        $c->get(\LjHoliday\App\Business\SocialAccountRepository::class),
-        $c->get(\LjHoliday\App\Business\DiscoveryRepository::class),
-        $c->get(\LjHoliday\App\Business\CampaignRepository::class),
-        $c->get(\LjHoliday\App\Business\CommunityRepository::class),
-        $c->get(\LjHoliday\App\Business\ReferralRepository::class),
-    );
-});
-
 $app->container()->bind(AdminSession::class, static function () use ($config): AdminSession {
     return new AdminSession(
         $config['admin']['session_idle_minutes'],

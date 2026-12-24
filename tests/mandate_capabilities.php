@@ -29,7 +29,8 @@ use LjHoliday\App\Business\PageViewRepository;
 use LjHoliday\App\Business\ProductPresentationRepository;
 use LjHoliday\App\Business\ProductRepository;
 use LjHoliday\App\Commerce\OrderRepository;
-use LjHoliday\App\Tasks\Handlers\AgentReasoningHandler;
+use LjHoliday\App\Tasks\Handlers\BusinessStrategyReasoningHandler;
+use LjHoliday\App\Tasks\Handlers\ProductDevelopmentReasoningHandler;
 use LjHoliday\App\Tasks\TaskQueue;
 use LjHoliday\Framework\Http\Request;
 
@@ -91,6 +92,9 @@ $check = static function (bool $condition, string $message) use (&$failures): vo
 $settings = $app->container()->get(OperationalSettings::class);
 $originalDailyBudget = $settings->get('ai_daily_budget_cents', '0');
 $originalTotalCapital = $settings->get('total_operating_capital_cents', '0');
+$areas = $app->container()->get(\LjHoliday\App\Agent\FunctionalAreaRepository::class);
+$originalProductDevelopmentArea = $areas->find('product_development');
+$originalBusinessStrategyArea = $areas->find('business_strategy');
 
 $products = $app->container()->get(ProductRepository::class);
 $presentations = $app->container()->get(ProductPresentationRepository::class);
@@ -116,7 +120,10 @@ $anthropicResponse = static function (array $proposal): array {
     ];
 };
 
-$cleanup = static function () use ($pdo, $productSlug, $objectiveId, $fixtureDir, $fixtureProcess, $settings, $originalDailyBudget, $originalTotalCapital): void {
+$cleanup = static function () use (
+    $pdo, $productSlug, $objectiveId, $fixtureDir, $fixtureProcess, $settings,
+    $originalDailyBudget, $originalTotalCapital, $originalProductDevelopmentArea, $originalBusinessStrategyArea,
+): void {
     $productId = $pdo->prepare('SELECT id FROM products WHERE slug = ?');
     $productId->execute([$productSlug]);
     $id = $productId->fetchColumn();
@@ -128,7 +135,19 @@ $cleanup = static function () use ($pdo, $productSlug, $objectiveId, $fixtureDir
     $pdo->prepare('DELETE FROM page_views WHERE subject_slug = ?')->execute([$productSlug]);
     $pdo->prepare("DELETE FROM engineering_tickets WHERE description LIKE 'test-mandate%'")->execute();
     $pdo->prepare('DELETE FROM agent_proposals WHERE objective_id = ?')->execute([$objectiveId]);
+    $pdo->prepare("DELETE FROM agent_proposals WHERE task_type IN ('agent.reason.product_development', 'agent.reason.business_strategy')")->execute();
     $pdo->prepare('DELETE FROM objectives WHERE id = ?')->execute([$objectiveId]);
+
+    foreach ([
+        'product_development' => $originalProductDevelopmentArea,
+        'business_strategy' => $originalBusinessStrategyArea,
+    ] as $areaKey => $original) {
+        if ($original !== null) {
+            $pdo->prepare(
+                'UPDATE functional_areas SET last_reasoned_at = ?, consecutive_failure_count = ?, last_failure_reason = ? WHERE area_key = ?',
+            )->execute([$original['last_reasoned_at'], $original['consecutive_failure_count'], $original['last_failure_reason'], $areaKey]);
+        }
+    }
 
     $settings->set('ai_daily_budget_cents', (string) $originalDailyBudget);
     $settings->set('total_operating_capital_cents', (string) $originalTotalCapital);
@@ -243,16 +262,31 @@ try {
     }
     $check($rejectedUnknownProduct, 'update_product_presentation refuses a slug with no registered product');
 
-    // --- 8. The reasoning context a real cycle actually sends includes presentation, acquisition and engineering_tickets ---
+    // --- 8. The reasoning context a real cycle actually sends includes presentation and
+    // acquisition (product_development's own area) and engineering_tickets (business_strategy's
+    // own area) -- each functional area reasons independently, so these are two separate cycles. ---
     $presentations->addVersion($productId, ['kind' => 'product_presentation', 'headline' => 'Context-check headline', 'description' => 'Context-check description for the reasoning cycle.', 'highlights' => []]);
-    $reasoner = $app->container()->get(AgentReasoningHandler::class);
+    // Both areas' own cooldown is cleared explicitly -- the shared test database may carry a
+    // recent last_reasoned_at over from an unrelated earlier test run, which would otherwise
+    // silently skip this cycle (and this test's own cleanup already restores each area's real
+    // prior value in `finally`, so this is safe to do unconditionally).
+    $pdo->prepare("UPDATE functional_areas SET last_reasoned_at = NULL WHERE area_key = 'product_development'")->execute();
+    $productDevelopmentReasoner = $app->container()->get(ProductDevelopmentReasoningHandler::class);
     $respond($anthropicResponse(['action_type' => 'note', 'action_payload' => ['summary' => 'Reviewed.'], 'rationale' => 'n/a']));
-    $reasoner->handle([]);
+    $productDevelopmentReasoner->handle([]);
     $sentContext = json_decode((string) file_get_contents($fixtureDir . '/request.json'), true);
     $sentPrompt = $sentContext['messages'][0]['content'];
     $sentPrompt = is_array($sentPrompt) ? ($sentPrompt[0]['text'] ?? '') : $sentPrompt;
     $check(str_contains((string) $sentPrompt, '"acquisition"') && str_contains((string) $sentPrompt, 'views_last_7_days'), 'a real reasoning cycle\'s own request actually carries per-product acquisition data');
     $check(str_contains((string) $sentPrompt, '"presentation"') && str_contains((string) $sentPrompt, 'Context-check description for the reasoning cycle'), 'a real reasoning cycle\'s own request actually carries this product\'s current presentation content');
+
+    $pdo->prepare("UPDATE functional_areas SET last_reasoned_at = NULL WHERE area_key = 'business_strategy'")->execute();
+    $businessStrategyReasoner = $app->container()->get(BusinessStrategyReasoningHandler::class);
+    $respond($anthropicResponse(['action_type' => 'note', 'action_payload' => ['summary' => 'Reviewed.'], 'rationale' => 'n/a']));
+    $businessStrategyReasoner->handle([]);
+    $sentContext = json_decode((string) file_get_contents($fixtureDir . '/request.json'), true);
+    $sentPrompt = $sentContext['messages'][0]['content'];
+    $sentPrompt = is_array($sentPrompt) ? ($sentPrompt[0]['text'] ?? '') : $sentPrompt;
     $check(str_contains((string) $sentPrompt, '"engineering_tickets"'), 'a real reasoning cycle\'s own request actually carries the engineering ticket channel\'s state');
 } finally {
     $cleanup();

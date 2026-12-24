@@ -3,29 +3,24 @@
 declare(strict_types=1);
 
 /**
- * Exercises AgentReasoningHandler's automatic objective-blocking behavior against a real
- * loopback Anthropic fixture: an objective whose own scheduled reasoning fails three cycles in
- * a row is blocked automatically (no further spend reserved against it) and the owner is
- * notified, while an independent objective that succeeds in the same cycle is never touched.
+ * Exercises a functional-area reasoning handler's automatic area-blocking behavior against a
+ * real loopback Anthropic fixture: a functional area whose own scheduled reasoning fails three
+ * cycles in a row is blocked automatically (no further reasoning attempted for it, no further
+ * spend reserved against it) and the owner is notified, while an independent area that
+ * succeeds in the same run is never touched, and a global condition (suspension) never counts
+ * toward any area's own failure streak.
  * Also confirms the real model/token/cost detail a truncated response already reported survives
  * onto the failed agent_proposals row, rather than being discarded the way settleFailedCall()
  * used to discard everything but cost_cents.
  */
 
-use LjHoliday\App\Agent\AgentActionExecutor;
 use LjHoliday\App\Agent\AgentProposalRepository;
-use LjHoliday\App\Agent\AgentService;
-use LjHoliday\App\Agent\ModelRouter;
-use LjHoliday\App\Agent\ObjectiveRepository;
-use LjHoliday\App\Agent\OpportunityRepository;
-use LjHoliday\App\Agent\ResearchEvidenceRepository;
+use LjHoliday\App\Agent\FunctionalAreaRepository;
 use LjHoliday\App\Business\ActivityLog;
-use LjHoliday\App\Business\AdministrativeExpenseRepository;
-use LjHoliday\App\Business\LedgerRepository;
 use LjHoliday\App\Business\OperationalSettings;
-use LjHoliday\App\Business\ProductRepository;
-use LjHoliday\App\Tasks\Handlers\AgentReasoningHandler;
-use LjHoliday\App\Tasks\TaskQueue;
+use LjHoliday\App\Tasks\Handlers\BusinessStrategyReasoningHandler;
+use LjHoliday\App\Tasks\Handlers\MarketResearchReasoningHandler;
+use LjHoliday\App\Tasks\Handlers\ProductDevelopmentReasoningHandler;
 
 $findPort = static function (): int {
     for ($attempt = 0; $attempt < 20; $attempt++) {
@@ -103,32 +98,48 @@ $okResponse = static function (array $proposal, int $inputTokens = 100, int $out
 };
 
 $settings = $app->container()->get(OperationalSettings::class);
-$objectives = $app->container()->get(ObjectiveRepository::class);
+$areas = $app->container()->get(FunctionalAreaRepository::class);
 $proposals = $app->container()->get(AgentProposalRepository::class);
 $activity = $app->container()->get(ActivityLog::class);
-$ledger = $app->container()->get(LedgerRepository::class);
-$queue = $app->container()->get(TaskQueue::class);
 
-$taskType = 'objective.step'; // the real task type AgentReasoningHandler::reasonAbout() invokes AgentService::act() under
+$blockedTaskType = 'agent.reason.business_strategy';
+$healthyTaskType = 'agent.reason.market_research';
+$suspendedTaskType = 'agent.reason.product_development';
+
 $originalSuspended = $settings->isSuspended();
 $originalDailyBudget = $settings->get('ai_daily_budget_cents', '0');
 $originalTotalCapital = $settings->get('total_operating_capital_cents', '0');
+$originalAreas = [
+    'business_strategy' => $areas->find('business_strategy'),
+    'market_research' => $areas->find('market_research'),
+    'product_development' => $areas->find('product_development'),
+];
 $settings->resume();
 $settings->set('ai_daily_budget_cents', '100000');
 $settings->set('total_operating_capital_cents', '1000000');
 
-$blockedObjectiveId = null;
-$healthyObjectiveId = null;
+$resetArea = static function (string $areaKey) use ($pdo): void {
+    $pdo->prepare(
+        'UPDATE functional_areas SET last_reasoned_at = NULL, consecutive_failure_count = 0, last_failure_reason = NULL WHERE area_key = ?',
+    )->execute([$areaKey]);
+};
+$clearCooldown = static function (string $areaKey) use ($pdo): void {
+    $pdo->prepare('UPDATE functional_areas SET last_reasoned_at = NULL WHERE area_key = ?')->execute([$areaKey]);
+};
 
 $cleanup = static function () use (
-    $pdo, $taskType, $settings, $originalSuspended, $originalDailyBudget, $originalTotalCapital,
-    &$blockedObjectiveId, &$healthyObjectiveId,
+    $pdo, $blockedTaskType, $healthyTaskType, $suspendedTaskType, $settings,
+    $originalSuspended, $originalDailyBudget, $originalTotalCapital, $originalAreas,
 ): void {
-    $pdo->prepare('DELETE FROM agent_proposals WHERE task_type = ?')->execute([$taskType]);
-    foreach ([$blockedObjectiveId, $healthyObjectiveId] as $id) {
-        if ($id !== null) {
-            $pdo->prepare('DELETE FROM objectives WHERE id = ?')->execute([$id]);
+    $pdo->prepare('DELETE FROM agent_proposals WHERE task_type IN (?, ?, ?)')
+        ->execute([$blockedTaskType, $healthyTaskType, $suspendedTaskType]);
+    foreach ($originalAreas as $areaKey => $original) {
+        if ($original === null) {
+            continue;
         }
+        $pdo->prepare(
+            'UPDATE functional_areas SET last_reasoned_at = ?, consecutive_failure_count = ?, last_failure_reason = ? WHERE area_key = ?',
+        )->execute([$original['last_reasoned_at'], $original['consecutive_failure_count'], $original['last_failure_reason'], $areaKey]);
     }
     $settings->set('ai_daily_budget_cents', $originalDailyBudget);
     $settings->set('total_operating_capital_cents', $originalTotalCapital);
@@ -140,77 +151,49 @@ $cleanup = static function () use (
 };
 
 try {
-    $router = $app->container()->get(ModelRouter::class);
-    $agent = new AgentService(
-        $router,
-        $proposals,
-        $app->container()->get(AgentActionExecutor::class),
-        $settings,
-        $activity,
-        $ledger,
-        $app->container()->get(AdministrativeExpenseRepository::class),
-    );
-    $reasoner = new AgentReasoningHandler(
-        $objectives,
-        $app->container()->get(OpportunityRepository::class),
-        $proposals,
-        $agent,
-        $queue,
-        $activity,
-        $ledger,
-        $app->container()->get(ProductRepository::class),
-        $app->container()->get(ResearchEvidenceRepository::class),
-        $settings,
-        $app->container()->get(AdministrativeExpenseRepository::class),
-        $app->container()->get(\LjHoliday\App\Agent\Artifacts\ArtifactGeneratorRegistry::class),
-        $app->container()->get(\LjHoliday\App\Business\SiteRepository::class),
-        $app->container()->get(\LjHoliday\App\Business\WebsiteInspectionRepository::class),
-        $app->container()->get(\LjHoliday\App\Business\ProductPresentationRepository::class),
-        $app->container()->get(\LjHoliday\App\Business\EngineeringTicketRepository::class),
-        $app->container()->get(\LjHoliday\App\Business\PageViewRepository::class),
-        $app->container()->get(\LjHoliday\App\Commerce\OrderRepository::class),
-        $app->container()->get(\LjHoliday\App\Business\BusinessRepository::class),
-        $app->container()->get(\LjHoliday\App\Business\SocialAccountRepository::class),
-        $app->container()->get(\LjHoliday\App\Business\DiscoveryRepository::class),
-        $app->container()->get(\LjHoliday\App\Business\CampaignRepository::class),
-        $app->container()->get(\LjHoliday\App\Business\CommunityRepository::class),
-        $app->container()->get(\LjHoliday\App\Business\ReferralRepository::class),
-    );
+    $blockedReasoner = $app->container()->get(BusinessStrategyReasoningHandler::class);
+    $healthyReasoner = $app->container()->get(MarketResearchReasoningHandler::class);
+    $suspendedReasoner = $app->container()->get(ProductDevelopmentReasoningHandler::class);
 
-    // --- 1. An objective whose own reasoning fails 3 cycles in a row is blocked automatically,
-    // preventing further spend on it, with the owner notified by exact task id ---
-    $blockedObjectiveId = $objectives->create('agent-reasoning-failures-test: will be auto-blocked', 1);
+    // --- 1. A functional area whose own reasoning fails 3 cycles in a row is blocked
+    // automatically, preventing further spend on it, with the owner notified ---
+    $resetArea('business_strategy');
 
     $respond($truncatedResponse());
-    $pdo->prepare('UPDATE objectives SET last_reasoned_at = NULL WHERE id = ?')->execute([$blockedObjectiveId]);
-    $reasoner->handle([]);
-    $afterFirst = $objectives->find($blockedObjectiveId);
-    $check($afterFirst['status'] === 'active' && (int) $afterFirst['consecutive_failure_count'] === 1, 'the first reasoning failure records a streak of 1 without blocking the objective');
-    $check($reasoner->lastObjectiveBlockedNotificationTaskId() === null, 'the first failure does not notify an auto-block (nothing was blocked yet)');
+    $blockedReasoner->handle([]);
+    $afterFirst = $areas->find('business_strategy');
+    $check((int) $afterFirst['consecutive_failure_count'] === 1, 'the first reasoning failure records a streak of 1 without blocking the area');
 
+    $clearCooldown('business_strategy');
     $respond($truncatedResponse());
-    $pdo->prepare('UPDATE objectives SET last_reasoned_at = NULL WHERE id = ?')->execute([$blockedObjectiveId]);
-    $reasoner->handle([]);
-    $afterSecond = $objectives->find($blockedObjectiveId);
-    $check($afterSecond['status'] === 'active' && (int) $afterSecond['consecutive_failure_count'] === 2, 'a second consecutive failure advances the streak to 2, still active');
+    $blockedReasoner->handle([]);
+    $afterSecond = $areas->find('business_strategy');
+    $check((int) $afterSecond['consecutive_failure_count'] === 2, 'a second consecutive failure advances the streak to 2');
 
+    $clearCooldown('business_strategy');
     $respond($truncatedResponse(inputTokens: 700, outputTokens: 256));
-    $pdo->prepare('UPDATE objectives SET last_reasoned_at = NULL WHERE id = ?')->execute([$blockedObjectiveId]);
-    $reasoner->handle([]);
-    $afterThird = $objectives->find($blockedObjectiveId);
-    $check($afterThird['status'] === 'blocked', 'the third consecutive reasoning failure automatically blocks the objective');
-    $check((int) $afterThird['consecutive_failure_count'] === 3, 'the streak reaches exactly 3 at the moment of blocking');
+    $blockedReasoner->handle([]);
+    $afterThird = $areas->find('business_strategy');
+    $check((int) $afterThird['consecutive_failure_count'] === 3, 'the third consecutive reasoning failure reaches exactly a streak of 3');
     $check(
         is_string($afterThird['last_failure_reason']) && str_contains($afterThird['last_failure_reason'], 'max_tokens'),
         'the recorded failure reason names the real termination reason the provider reported',
     );
-    $blockTaskId = $reasoner->lastObjectiveBlockedNotificationTaskId();
-    $check($blockTaskId !== null, 'blocking an objective notifies the owner by exact task id');
-    if ($blockTaskId !== null) {
-        $blockTask = $pdo->prepare('SELECT * FROM tasks WHERE id = ?');
-        $blockTask->execute([$blockTaskId]);
-        $blockTask = $blockTask->fetch();
-        $check($blockTask !== false && $blockTask['category'] === 'fulfillment', 'the auto-block owner notification is enqueued as an immediate task, same as any other owner-attention event');
+
+    $blockNotification = $pdo->prepare(
+        "SELECT * FROM tasks WHERE task_type = 'owner_notification.immediate' ORDER BY id DESC LIMIT 1",
+    );
+    $blockNotification->execute();
+    $blockNotification = $blockNotification->fetch();
+    $check($blockNotification !== false, 'blocking a functional area notifies the owner');
+    if ($blockNotification !== false) {
+        $payload = json_decode((string) $blockNotification['payload'], true);
+        $check(
+            is_array($payload) && is_string($payload['summary'] ?? null) && str_contains($payload['summary'], 'business_strategy')
+                && str_contains($payload['summary'], 'automatically paused'),
+            'the owner notification names the exact area that was automatically paused',
+        );
+        $check($blockNotification['category'] === 'fulfillment', 'the auto-block owner notification is enqueued as an immediate task, same as any other owner-attention event');
     }
 
     // The real model/token/cost detail the truncated response already reported must survive
@@ -219,7 +202,7 @@ try {
     $failedProposal = $pdo->prepare(
         "SELECT * FROM agent_proposals WHERE task_type = ? AND status = 'failed' ORDER BY id DESC LIMIT 1",
     );
-    $failedProposal->execute([$taskType]);
+    $failedProposal->execute([$blockedTaskType]);
     $failedProposal = $failedProposal->fetch();
     $check($failedProposal !== false, 'the failed reasoning call left a settled agent_proposals row');
     if ($failedProposal !== false) {
@@ -227,47 +210,49 @@ try {
         $check((int) $failedProposal['prompt_tokens'] === 700, 'the failed proposal preserves the real prompt token count the provider reported');
         $check((int) $failedProposal['completion_tokens'] === 256, 'the failed proposal preserves the real completion token count the provider reported');
         $check((float) $failedProposal['cost_cents'] > 0, 'the failed proposal preserves the real incurred cost');
+        $check($failedProposal['functional_area'] === 'business_strategy', 'the failed proposal is tagged with the area that produced it');
     }
 
-    // A reasoning cycle after blocking must not touch this objective again at all -- all('active')
-    // no longer iterates it, so its streak and status stay exactly as they were when it was blocked.
-    $pdo->prepare('UPDATE objectives SET last_reasoned_at = NULL WHERE id = ?')->execute([$blockedObjectiveId]);
-    $reasoner->handle([]);
-    $afterBlockedAgain = $objectives->find($blockedObjectiveId);
+    // A cycle after blocking must not reconsider this area at all -- its streak and
+    // last_reasoned_at stay exactly as they were at the moment it was blocked, and no new
+    // agent_proposals row (success or failure) is produced for it.
+    $proposalCountBeforeRetry = (int) $pdo->query("SELECT COUNT(*) FROM agent_proposals WHERE task_type = '{$blockedTaskType}'")->fetchColumn();
+    $clearCooldown('business_strategy');
+    $respond($okResponse(['action_type' => 'note', 'action_payload' => ['summary' => 'should never be reached'], 'rationale' => 'n/a']));
+    $blockedReasoner->handle([]);
+    $afterBlockedAgain = $areas->find('business_strategy');
+    $proposalCountAfterRetry = (int) $pdo->query("SELECT COUNT(*) FROM agent_proposals WHERE task_type = '{$blockedTaskType}'")->fetchColumn();
     $check(
-        $afterBlockedAgain['status'] === 'blocked' && (int) $afterBlockedAgain['consecutive_failure_count'] === 3,
-        'a reasoning cycle after blocking never reconsiders the blocked objective -- its streak and status are untouched',
+        (int) $afterBlockedAgain['consecutive_failure_count'] === 3 && $afterBlockedAgain['last_reasoned_at'] === null,
+        'a cycle after blocking never reconsiders the blocked area -- its streak is untouched and last_reasoned_at (just cleared) is never set again',
     );
+    $check($proposalCountAfterRetry === $proposalCountBeforeRetry, 'a blocked area produces no further agent_proposals rows at all');
 
-    // --- 2. An independent objective is never affected by another objective's failures or
+    // --- 2. An independent functional area is never affected by another area's failures or
     // its automatic blocking, and a successful cycle resets its own streak to zero ---
-    $healthyObjectiveId = $objectives->create('agent-reasoning-failures-test: stays healthy', 1);
-    $pdo->prepare("UPDATE objectives SET consecutive_failure_count = 2 WHERE id = ?")->execute([$healthyObjectiveId]);
+    $resetArea('market_research');
+    $pdo->prepare("UPDATE functional_areas SET consecutive_failure_count = 2 WHERE area_key = 'market_research'")->execute();
 
-    $respond($okResponse(['action_type' => 'note', 'action_payload' => ['summary' => 'healthy objective reasoning succeeded'], 'rationale' => 'n/a']));
-    $pdo->prepare('UPDATE objectives SET last_reasoned_at = NULL WHERE id = ?')->execute([$healthyObjectiveId]);
-    $reasoner->handle([]);
-    $healthyAfterSuccess = $objectives->find($healthyObjectiveId);
-    $check($healthyAfterSuccess['status'] === 'active', 'a second, independent objective is never blocked by the first objective\'s own failures');
-    $check((int) $healthyAfterSuccess['consecutive_failure_count'] === 0, 'a successful reasoning cycle resets this objective\'s own failure streak to zero');
+    $respond($okResponse(['action_type' => 'note', 'action_payload' => ['summary' => 'healthy area reasoning succeeded'], 'rationale' => 'n/a']));
+    $healthyReasoner->handle([]);
+    $healthyAfterSuccess = $areas->find('market_research');
+    $check((int) $healthyAfterSuccess['consecutive_failure_count'] === 0, 'a successful reasoning cycle resets this area\'s own failure streak to zero');
 
-    $stillBlocked = $objectives->find($blockedObjectiveId);
-    $check($stillBlocked['status'] === 'blocked', 'the first objective remains blocked while an independent objective reasons successfully in the same run');
+    $stillBlocked = $areas->find('business_strategy');
+    $check((int) $stillBlocked['consecutive_failure_count'] === 3, 'the first area remains blocked while an independent area reasons successfully in the same run');
 
-    // --- 3. A global condition (suspension) never counts toward any objective's own streak:
-    // every objective would hit the exact same wall, so it is not evidence about this one's
-    // own reasoning quality. ---
-    $thirdObjectiveId = $objectives->create('agent-reasoning-failures-test: global condition does not count', 1);
+    // --- 3. A global condition (suspension) never counts toward any area's own streak: every
+    // area would hit the exact same wall, so it is not evidence about this one's own
+    // reasoning quality. ---
+    $resetArea('product_development');
     $settings->suspend();
-    $pdo->prepare('UPDATE objectives SET last_reasoned_at = NULL WHERE id = ?')->execute([$thirdObjectiveId]);
-    $reasoner->handle([]);
-    $afterSuspended = $objectives->find($thirdObjectiveId);
+    $suspendedReasoner->handle([]);
+    $afterSuspended = $areas->find('product_development');
     $check(
-        $afterSuspended['status'] === 'active' && (int) $afterSuspended['consecutive_failure_count'] === 0,
-        'reasoning cycles skipped entirely due to suspension never increment an objective\'s own failure streak',
+        (int) $afterSuspended['consecutive_failure_count'] === 0,
+        'a reasoning cycle skipped entirely due to suspension never increments an area\'s own failure streak',
     );
     $settings->resume();
-    $pdo->prepare('DELETE FROM objectives WHERE id = ?')->execute([$thirdObjectiveId]);
 } finally {
     $cleanup();
     proc_terminate($process);

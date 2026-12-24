@@ -14,7 +14,7 @@ use LjHoliday\App\Business\OperationalSettings;
 use LjHoliday\App\Business\ProductRepository;
 use LjHoliday\App\Database\Migrator;
 use LjHoliday\App\Tasks\Dispatcher;
-use LjHoliday\App\Tasks\Handlers\AgentReasoningHandler;
+use LjHoliday\App\Tasks\Handlers\AcquisitionReasoningHandler;
 use LjHoliday\App\Tasks\Handlers\IngestMailHandler;
 use LjHoliday\App\Tasks\Handlers\ReconcileOrdersHandler;
 use LjHoliday\App\Tasks\Handlers\ReconcileShelfpressHandler;
@@ -148,7 +148,7 @@ try {
     $sendMailHandler = $app->container()->get(SendOutboundMailHandler::class);
     $ingestMailHandler = $app->container()->get(IngestMailHandler::class);
     $shelfpressHandler = $app->container()->get(ReconcileShelfpressHandler::class);
-    $agentReasoningHandler = $app->container()->get(AgentReasoningHandler::class);
+    $agentReasoningHandler = $app->container()->get(AcquisitionReasoningHandler::class);
     $myTasks = static fn (?string $status = null) => array_values(array_filter(
         $queue->all($status),
         static fn (array $t) => in_array($t['task_type'], [$taskOkType, $taskFailType], true),

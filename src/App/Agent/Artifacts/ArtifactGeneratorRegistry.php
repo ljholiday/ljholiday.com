@@ -13,7 +13,7 @@ namespace LjHoliday\App\Agent\Artifacts;
  *
  * Every entry here is a real, fully implemented, fully tested generator -- nothing speculative.
  * Extend this list only by adding a new generator class and one new entry here; nothing else in
- * AgentActionExecutor, AgentReasoningHandler or OrderController needs to change to support it.
+ * AgentActionExecutor, ProductDevelopmentReasoningHandler or OrderController needs to change to support it.
  */
 final class ArtifactGeneratorRegistry
 {

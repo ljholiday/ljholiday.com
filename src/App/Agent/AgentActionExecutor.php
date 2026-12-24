@@ -66,6 +66,7 @@ final class AgentActionExecutor
         'evaluate_campaign',
         'publish_social_content',
         'respond_to_discovery',
+        'reallocate_resources',
     ];
 
     private const CAMPAIGN_EVALUATION_DECISIONS = ['continue', 'adjust', 'expand', 'terminate'];
@@ -101,6 +102,7 @@ final class AgentActionExecutor
         private readonly CampaignRepository $campaigns,
         private readonly PublicationService $publications,
         private readonly ReferralRepository $referrals,
+        private readonly FunctionalAreaRepository $functionalAreas,
     ) {
     }
 
@@ -152,6 +154,7 @@ final class AgentActionExecutor
             'evaluate_campaign' => $this->executeEvaluateCampaign($payload),
             'publish_social_content' => $this->executePublishSocialContent($payload),
             'respond_to_discovery' => $this->executeRespondToDiscovery($payload),
+            'reallocate_resources' => $this->executeReallocateResources($payload),
             default => throw new DomainException("Unknown agent action type: {$actionType}"),
         };
     }
@@ -1046,6 +1049,27 @@ final class AgentActionExecutor
 
         $publicationId = $this->publications->queueReply($businessId, $campaignId, $discoveryId, $socialAccountId, $body);
         $this->activity->record(category: 'agent', summary: "Queued a reply (publication #{$publicationId}) to discovery #{$discoveryId}.");
+    }
+
+    /**
+     * The only action that moves money between every other functional area at once, exercised
+     * solely by BusinessStrategyReasoningHandler. FunctionalAreaRepository::reallocate() itself
+     * enforces that all five known keys are present and sum to exactly 100.
+     *
+     * @param array<string, mixed> $payload
+     */
+    private function executeReallocateResources(array $payload): void
+    {
+        $percentages = is_array($payload['percentages'] ?? null) ? $payload['percentages'] : [];
+        $rationale = trim((string) ($payload['rationale'] ?? ''));
+
+        $this->functionalAreas->reallocate(array_map('floatval', $percentages), $rationale);
+        $this->activity->record(
+            category: 'agent',
+            summary: 'Reallocated functional area resources: ' . $rationale,
+            level: 'info',
+            requiresOwnerAttention: true,
+        );
     }
 
     private function requireCampaignId(array $payload): int

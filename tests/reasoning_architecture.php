@@ -3,17 +3,17 @@
 declare(strict_types=1);
 
 /**
- * Exercises the three corrections made to the autonomous reasoning architecture, against a
- * real loopback Anthropic fixture (no network access, no real AI credential):
+ * Exercises the corrections made to the autonomous reasoning architecture, against a real
+ * loopback Anthropic fixture (no network access, no real AI credential):
  *
  * 1. Capability-driven instructions -- ProposalContract::systemPrompt() and each reasoning
  *    cycle's manufacturing_capabilities are generated from ArtifactGeneratorRegistry itself,
  *    never a separately maintained description of the same formats.
- * 2. Decision feedback -- a reasoning cycle sees its own objective's real prior rejections
- *    (reason and payload), not another objective's history and not merely a status.
+ * 2. Decision feedback -- a reasoning cycle sees its own functional area's real prior
+ *    rejections (reason and payload), not merely a status.
  * 3. Repetition prevention -- three consecutive rejections of the same action for the same
- *    reason, on one objective, auto-blocks it; a different reason breaks the streak; an
- *    independent objective's own count is never combined with another's.
+ *    reason, within one functional area, auto-blocks that area; a different reason breaks the
+ *    streak.
  *
  * Also reproduces the real failure this corrected (a digital product proposed with no format/
  * spec against an opportunity whose own text claims a non-default format), using a generic
@@ -23,12 +23,13 @@ declare(strict_types=1);
 
 use LjHoliday\App\Agent\AgentProposalRepository;
 use LjHoliday\App\Agent\Artifacts\ArtifactGeneratorRegistry;
+use LjHoliday\App\Agent\FunctionalAreaRepository;
 use LjHoliday\App\Agent\ObjectiveRepository;
 use LjHoliday\App\Agent\OpportunityRepository;
 use LjHoliday\App\Agent\ProposalContract;
 use LjHoliday\App\Business\OperationalSettings;
 use LjHoliday\App\Business\ProductRepository;
-use LjHoliday\App\Tasks\Handlers\AgentReasoningHandler;
+use LjHoliday\App\Tasks\Handlers\ProductDevelopmentReasoningHandler;
 use PhpOffice\PhpSpreadsheet\IOFactory;
 
 $findPort = static function (): int {
@@ -113,13 +114,15 @@ $opportunities = $app->container()->get(OpportunityRepository::class);
 $proposals = $app->container()->get(AgentProposalRepository::class);
 $products = $app->container()->get(ProductRepository::class);
 $registry = $app->container()->get(ArtifactGeneratorRegistry::class);
-$reasoner = $app->container()->get(AgentReasoningHandler::class);
+$areas = $app->container()->get(FunctionalAreaRepository::class);
+$reasoner = $app->container()->get(ProductDevelopmentReasoningHandler::class);
 $settings = $app->container()->get(OperationalSettings::class);
 
-$taskType = 'objective.step'; // the real task type AgentReasoningHandler::reasonAbout() invokes AgentService::act() under
+$taskType = 'agent.reason.product_development';
 $originalSuspended = $settings->isSuspended();
 $originalDailyBudget = $settings->get('ai_daily_budget_cents', '0');
 $originalTotalCapital = $settings->get('total_operating_capital_cents', '0');
+$originalArea = $areas->find('product_development');
 $settings->resume();
 $settings->set('ai_daily_budget_cents', '100000');
 $settings->set('total_operating_capital_cents', '1000000');
@@ -128,9 +131,22 @@ $storageDir = dirname(__DIR__) . '/storage/products';
 $objectiveIds = [];
 $productSlugs = [];
 
+// checkRejectionStreak() is derived entirely from this area's own real recentForArea() history,
+// never a separate counter -- so starting a new rejection-streak scenario cleanly means clearing
+// its actual proposal history too, not only the functional_areas counter columns.
+$resetArea = static function () use ($pdo, $taskType): void {
+    $pdo->prepare(
+        "UPDATE functional_areas SET last_reasoned_at = NULL, consecutive_failure_count = 0, last_failure_reason = NULL WHERE area_key = 'product_development'",
+    )->execute();
+    $pdo->prepare('DELETE FROM agent_proposals WHERE task_type = ?')->execute([$taskType]);
+};
+$clearCooldown = static function () use ($pdo): void {
+    $pdo->prepare("UPDATE functional_areas SET last_reasoned_at = NULL WHERE area_key = 'product_development'")->execute();
+};
+
 $cleanup = static function () use (
     $pdo, $taskType, $settings, $originalSuspended, $originalDailyBudget, $originalTotalCapital,
-    &$objectiveIds, &$productSlugs, $storageDir,
+    &$objectiveIds, &$productSlugs, $storageDir, $originalArea,
 ): void {
     $pdo->prepare('DELETE FROM agent_proposals WHERE task_type = ?')->execute([$taskType]);
     foreach ($productSlugs as $slug) {
@@ -150,6 +166,11 @@ $cleanup = static function () use (
     foreach ($objectiveIds as $id) {
         $pdo->prepare('DELETE FROM opportunities WHERE objective_id = ?')->execute([$id]);
         $pdo->prepare('DELETE FROM objectives WHERE id = ?')->execute([$id]);
+    }
+    if ($originalArea !== null) {
+        $pdo->prepare(
+            'UPDATE functional_areas SET last_reasoned_at = ?, consecutive_failure_count = ?, last_failure_reason = ? WHERE area_key = ?',
+        )->execute([$originalArea['last_reasoned_at'], $originalArea['consecutive_failure_count'], $originalArea['last_failure_reason'], 'product_development']);
     }
     $settings->set('ai_daily_budget_cents', $originalDailyBudget);
     $settings->set('total_operating_capital_cents', $originalTotalCapital);
@@ -184,6 +205,7 @@ try {
     // product proposed with no format/spec, against an opportunity whose own text claims a
     // format other than the default -- generic priced-itemization content throughout, never
     // the business's own real product. ---
+    $resetArea();
     $objectiveIds[] = $feedbackObjectiveId = $objectives->create(
         'test-phase9-objective: sell a small priced-itemization spreadsheet to clients',
         1,
@@ -205,28 +227,27 @@ try {
         'content' => str_repeat('Generic filler deliverable text for a non-spreadsheet product. ', 4),
     ];
 
-    $pdo->prepare('UPDATE objectives SET last_reasoned_at = NULL WHERE id = ?')->execute([$feedbackObjectiveId]);
     $respond($anthropicResponse(['action_type' => 'create_product', 'action_payload' => $noFormatPayload, 'rationale' => 'test rationale']));
     $reasoner->handle([]);
 
-    $firstProposal = $proposals->recentForObjective($feedbackObjectiveId, 1)[0];
+    $firstProposal = $proposals->recentForArea('product_development', 1)[0];
     $check($firstProposal['status'] === 'rejected', 'a digital product defaulting to markdown.text against a spreadsheet-claiming opportunity is rejected, not executed');
     $check(
         str_contains((string) $firstProposal['rejection_reason'], 'spreadsheet.xlsx') && str_contains((string) $firstProposal['rejection_reason'], 'markdown.text'),
         'the rejection names the real claimed format and the real format actually used',
     );
-    $check($objectives->find($feedbackObjectiveId)['status'] === 'active', 'a single rejection does not block the objective');
+    $check((int) $areas->find('product_development')['consecutive_failure_count'] === 0, 'a single rejection never touches consecutive_failure_count (that column is for thrown failures, not rejections) and does not block the area');
 
     // Second cycle: the exact same mistake proposed again -- inspect what this cycle's own
     // context actually sent the provider, before it responds, to confirm the previous
     // rejection's real reason and payload are present, not merely its existence.
-    $pdo->prepare('UPDATE objectives SET last_reasoned_at = NULL WHERE id = ?')->execute([$feedbackObjectiveId]);
+    $clearCooldown();
     $respond($anthropicResponse(['action_type' => 'create_product', 'action_payload' => $noFormatPayload, 'rationale' => 'test rationale']));
     $reasoner->handle([]);
 
     $sentContext = $lastSentContext();
     $sentRecentProposals = $sentContext['recent_proposals'] ?? [];
-    $check($sentRecentProposals !== [], 'the second cycle\'s own context actually includes recent_proposals for this objective');
+    $check($sentRecentProposals !== [], 'the second cycle\'s own context actually includes recent_proposals for this area');
     $check(
         isset($sentRecentProposals[0]['rejection_reason']) && str_contains((string) $sentRecentProposals[0]['rejection_reason'], 'spreadsheet.xlsx'),
         'the context sent to the provider carries the previous rejection\'s real reason, not merely a status',
@@ -248,36 +269,38 @@ try {
     );
 
     // --- 3. Repetition prevention: a third consecutive rejection of the same action for the
-    // same reason automatically blocks the objective and notifies the owner. ---
-    $pdo->prepare('UPDATE objectives SET last_reasoned_at = NULL WHERE id = ?')->execute([$feedbackObjectiveId]);
+    // same reason automatically blocks the functional area and notifies the owner. ---
+    $clearCooldown();
     $respond($anthropicResponse(['action_type' => 'create_product', 'action_payload' => $noFormatPayload, 'rationale' => 'test rationale']));
     $reasoner->handle([]);
 
-    $afterThird = $objectives->find($feedbackObjectiveId);
-    $check($afterThird['status'] === 'blocked', 'three consecutive equivalent rejections automatically block the objective');
-    $blockTaskId = $reasoner->lastObjectiveBlockedNotificationTaskId();
-    $check($blockTaskId !== null, 'auto-blocking on repeated rejection notifies the owner by exact task id');
-    if ($blockTaskId !== null) {
-        // lastObjectiveBlockedNotificationTaskId() is the owner_notification.immediate task
-        // id activity_log->record() enqueued, not an activity_log row id -- its own payload
-        // carries the real summary that was recorded.
-        $blockTaskRow = $pdo->prepare('SELECT payload FROM tasks WHERE id = ?');
-        $blockTaskRow->execute([$blockTaskId]);
-        $blockPayload = json_decode((string) $blockTaskRow->fetchColumn(), true);
+    $afterThird = $areas->find('product_development');
+    $check((int) $afterThird['consecutive_failure_count'] === 3, 'three consecutive equivalent rejections reach exactly a streak of 3 and block the area');
+    $blockNotification = $pdo->prepare(
+        "SELECT * FROM tasks WHERE task_type = 'owner_notification.immediate' ORDER BY id DESC LIMIT 1",
+    );
+    $blockNotification->execute();
+    $blockNotification = $blockNotification->fetch();
+    $check($blockNotification !== false, 'auto-blocking on repeated rejection notifies the owner');
+    if ($blockNotification !== false) {
+        $blockPayload = json_decode((string) $blockNotification['payload'], true);
         $check(
-            is_array($blockPayload) && str_contains((string) ($blockPayload['summary'] ?? ''), (string) $feedbackObjectiveId),
-            'the notification names the real blocked objective',
+            is_array($blockPayload) && str_contains((string) ($blockPayload['summary'] ?? ''), 'product_development'),
+            'the notification names the real blocked functional area',
         );
     }
     $check($products->find($feedbackSlug) === null, 'no product row was ever created for the repeatedly-refused proposal');
 
-    // A cycle after blocking never reconsiders this objective -- its history is untouched.
-    $pdo->prepare('UPDATE objectives SET last_reasoned_at = NULL WHERE id = ?')->execute([$feedbackObjectiveId]);
+    // A cycle after blocking never reconsiders this area -- its history stops growing.
+    $proposalCountBeforeRetry = (int) $pdo->query("SELECT COUNT(*) FROM agent_proposals WHERE task_type = '{$taskType}'")->fetchColumn();
+    $clearCooldown();
     $reasoner->handle([]);
-    $check(count($proposals->recentForObjective($feedbackObjectiveId, 10)) === 3, 'a blocked objective is never reasoned about again -- its proposal history stops growing');
+    $proposalCountAfterRetry = (int) $pdo->query("SELECT COUNT(*) FROM agent_proposals WHERE task_type = '{$taskType}'")->fetchColumn();
+    $check($proposalCountAfterRetry === $proposalCountBeforeRetry, 'a blocked functional area is never reasoned about again -- its proposal history stops growing');
 
     // --- 3b. A different rejection reason breaks the streak; a fresh run of three consecutive
     // equivalent rejections after that still blocks. ---
+    $resetArea();
     $objectiveIds[] = $streakObjectiveId = $objectives->create('test-phase9-objective: streak-reset behavior', 1);
     $streakOpportunityId = $opportunities->propose($streakObjectiveId, 'test-phase9: a small priced-itemization spreadsheet for streak-reset testing');
     $opportunities->evaluate($streakOpportunityId, 80, 'test fixture rationale', 'approved');
@@ -289,41 +312,23 @@ try {
     $reasonYPayload = ['opportunity_id' => $streakOpportunityId, 'slug' => $streakSlug, 'product_type' => 'digital', 'content' => 'x'];
 
     foreach ([$reasonXPayload, $reasonXPayload, $reasonYPayload] as $payload) {
-        $pdo->prepare('UPDATE objectives SET last_reasoned_at = NULL WHERE id = ?')->execute([$streakObjectiveId]);
+        $clearCooldown();
         $respond($anthropicResponse(['action_type' => 'create_product', 'action_payload' => $payload, 'rationale' => 'test rationale']));
         $reasoner->handle([]);
     }
-    $check($objectives->find($streakObjectiveId)['status'] === 'active', 'two equivalent rejections followed by a differently-reasoned one does not reach three in a row, so the objective is not blocked');
+    $check((int) $areas->find('product_development')['consecutive_failure_count'] === 0, 'two equivalent rejections followed by a differently-reasoned one does not reach three in a row, so the area is never blocked');
 
     foreach ([$reasonYPayload, $reasonYPayload] as $payload) {
-        $pdo->prepare('UPDATE objectives SET last_reasoned_at = NULL WHERE id = ?')->execute([$streakObjectiveId]);
+        $clearCooldown();
         $respond($anthropicResponse(['action_type' => 'create_product', 'action_payload' => $payload, 'rationale' => 'test rationale']));
         $reasoner->handle([]);
     }
-    $check($objectives->find($streakObjectiveId)['status'] === 'blocked', 'three fresh consecutive rejections of reason Y, following a broken streak, still auto-block the objective');
-
-    // --- 3c. An independent objective's own rejection count is never combined with another
-    // objective's -- a single rejection, even naming the exact same action_type and
-    // rejection_reason as an objective that has already been auto-blocked, does not itself
-    // block a different objective that has only seen that one rejection. ---
-    $objectiveIds[] = $independentObjectiveId = $objectives->create('test-phase9-objective: independent of another objective\'s streak', 1);
-    $independentOpportunityId = $opportunities->propose($independentObjectiveId, 'test-phase9: a small priced-itemization spreadsheet for independence testing');
-    $opportunities->evaluate($independentOpportunityId, 80, 'test fixture rationale', 'approved');
-    $productSlugs[] = $independentSlug = 'test-phase9-independent-product';
-
-    $pdo->prepare('UPDATE objectives SET last_reasoned_at = NULL WHERE id = ?')->execute([$independentObjectiveId]);
-    $respond($anthropicResponse([
-        'action_type' => 'create_product',
-        'action_payload' => ['opportunity_id' => $independentOpportunityId, 'slug' => $independentSlug, 'name' => 'Independent Test Product', 'product_type' => 'digital', 'content' => str_repeat('x', 300)],
-        'rationale' => 'test rationale',
-    ]));
-    $reasoner->handle([]);
-    $check($objectives->find($independentObjectiveId)['status'] === 'active', 'a single rejection on a fresh, independent objective never blocks it, regardless of another objective\'s own already-blocked streak');
-    $check(count($proposals->recentForObjective($independentObjectiveId, 10)) === 1, 'an independent objective\'s own proposal history contains only its own proposals');
+    $check((int) $areas->find('product_development')['consecutive_failure_count'] === 3, 'three fresh consecutive rejections of reason Y, following a broken streak, still reach a streak of 3');
 
     // --- 4(c). A correctly specified spreadsheet proposal, driven through the full reasoning
     // and provider pipeline, produces a real, independently-reloadable XLSX deliverable with a
     // working formula -- a generic priced itemization, never the business's own real product. ---
+    $resetArea();
     $objectiveIds[] = $xlsxObjectiveId = $objectives->create('test-phase9-objective: deliver a correctly specified spreadsheet', 1);
     $xlsxOpportunityId = $opportunities->propose($xlsxObjectiveId, 'test-phase9: a small priced-itemization spreadsheet for a freelance client');
     $opportunities->evaluate($xlsxOpportunityId, 85, 'test fixture rationale', 'approved');
@@ -344,7 +349,6 @@ try {
             ],
         ]],
     ];
-    $pdo->prepare('UPDATE objectives SET last_reasoned_at = NULL WHERE id = ?')->execute([$xlsxObjectiveId]);
     $respond($anthropicResponse([
         'action_type' => 'create_product',
         'action_payload' => [
@@ -359,7 +363,7 @@ try {
     ]));
     $reasoner->handle([]);
 
-    $xlsxProposal = $proposals->recentForObjective($xlsxObjectiveId, 1)[0];
+    $xlsxProposal = $proposals->recentForArea('product_development', 1)[0];
     $check($xlsxProposal['status'] === 'executed', 'a correctly specified spreadsheet.xlsx proposal, built to its own registry instructions, is executed, not rejected');
 
     $xlsxProduct = $products->find($xlsxSlug);
