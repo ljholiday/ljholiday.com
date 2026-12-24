@@ -54,6 +54,7 @@ $originalDailyBudget = $settings->get('ai_daily_budget_cents', '0');
 $originalTotalCapital = $settings->get('total_operating_capital_cents', '0');
 $originalListeningEnabled = $settings->get('social_listening_enabled', 'false');
 $originalPublicationEnabled = $settings->get('social_publication_enabled', 'false');
+$originalOwnerTimezone = $settings->ownerTimezone();
 
 $marker = 'admin-dashboard-test-' . bin2hex(random_bytes(8));
 $clearAttempts = static function () use ($pdo): void {
@@ -168,6 +169,25 @@ try {
     $check($budgetResponse['status'] === 302 && $budgetResponse['location'] === '/admin/controls', 'setting budgets redirects back to Controls');
     $check($settings->get('ai_daily_budget_cents') === '123.45', 'a real numeric daily budget is actually saved');
     $check($settings->get('total_operating_capital_cents') === $originalTotalCapital, 'a non-numeric budget value is ignored rather than corrupting the setting');
+
+    // --- 3b. Display timezone: a real IANA identifier is saved; a bogus one is ignored ---
+    $afterTimezonePage = adminTestRequest($ch, 'GET', "{$base}/admin/controls");
+    $check(str_contains($afterTimezonePage['body'], '>America/Los_Angeles<'), 'the timezone control lists real IANA identifiers as options');
+    $csrfTimezone = adminTestExtractCsrf($afterTimezonePage['body']);
+    $timezoneResponse = adminTestRequest($ch, 'POST', "{$base}/admin/controls/timezone", [
+        '_csrf' => $csrfTimezone,
+        'owner_timezone' => 'America/Los_Angeles',
+    ]);
+    $check($timezoneResponse['status'] === 302 && $timezoneResponse['location'] === '/admin/controls', 'setting the timezone redirects back to Controls');
+    $check($settings->ownerTimezone() === 'America/Los_Angeles', 'a real timezone identifier is actually saved');
+    $afterRealTimezone = adminTestRequest($ch, 'GET', "{$base}/admin/controls");
+    $csrfTimezone2 = adminTestExtractCsrf($afterRealTimezone['body']);
+    adminTestRequest($ch, 'POST', "{$base}/admin/controls/timezone", [
+        '_csrf' => $csrfTimezone2,
+        'owner_timezone' => 'Not/A/Real/Zone',
+    ]);
+    $check($settings->ownerTimezone() === 'America/Los_Angeles', 'an unrecognized timezone is ignored rather than corrupting the setting');
+    $check(str_contains($afterRealTimezone['body'], 'PST') || str_contains($afterRealTimezone['body'], 'PDT'), 'once set, the shared header clock actually renders in the chosen zone, on every page');
 
     // --- 4. Objectives: create, then update, the real row ---
     $afterBudget = adminTestRequest($ch, 'GET', "{$base}/admin/controls");
@@ -292,6 +312,7 @@ try {
     $settings->set('total_operating_capital_cents', $originalTotalCapital);
     $settings->set('social_listening_enabled', $originalListeningEnabled);
     $settings->set('social_publication_enabled', $originalPublicationEnabled);
+    $settings->setOwnerTimezone($originalOwnerTimezone);
 }
 
 if ($failures !== []) {

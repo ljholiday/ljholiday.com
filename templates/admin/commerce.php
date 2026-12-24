@@ -9,7 +9,10 @@
 <body class="admin">
 <?php require __DIR__ . '/_header.php'; ?>
 <main class="admin-main">
-    <?php use LjHoliday\App\Admin\AdminStatusBadge; ?>
+    <?php
+    use LjHoliday\App\Admin\AdminStatusBadge;
+    use LjHoliday\App\Admin\AdminLocalTime;
+    ?>
     <section class="panel">
         <h2>Commerce</h2>
 
@@ -94,7 +97,7 @@
             <tbody>
                 <?php foreach ($commerce['reversals'] as $reversal): ?>
                     <tr>
-                        <td><?= htmlspecialchars((string) $reversal['created_at']) ?></td>
+                        <td><?= htmlspecialchars(AdminLocalTime::format($reversal['created_at'], $ownerTimezone)) ?></td>
                         <td><?= htmlspecialchars($reversal['product_slug']) ?></td>
                         <td><?= htmlspecialchars((string) ($reversal['email'] ?? '-')) ?></td>
                         <td>$<?= number_format($reversal['amount_cents'] / 100, 2) ?></td>
@@ -113,7 +116,7 @@
             <tbody>
                 <?php foreach ($commerce['messages'] as $message): ?>
                     <tr>
-                        <td><?= htmlspecialchars((string) $message['occurred_at']) ?></td>
+                        <td><?= htmlspecialchars(AdminLocalTime::format($message['occurred_at'], $ownerTimezone)) ?></td>
                         <td><?= htmlspecialchars($message['direction']) ?></td>
                         <td><span class="badge <?= AdminStatusBadge::cssClass($message['status']) ?>"><?= htmlspecialchars($message['status']) ?></span></td>
                         <td><?= htmlspecialchars($message['email_from']) ?></td>

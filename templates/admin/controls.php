@@ -25,6 +25,20 @@
             <button type="submit" class="primary">Save budgets</button>
         </form>
 
+        <h3>Display timezone</h3>
+        <p class="note">Every stored time stays UTC; this only changes how a time is shown to you across this dashboard. Currently <?= htmlspecialchars((string) $ownerTimezone) ?>.</p>
+        <form class="admin-form" method="post" action="/admin/controls/timezone">
+            <input type="hidden" name="_csrf" value="<?= htmlspecialchars((string) $csrfToken) ?>">
+            <label>Timezone
+                <select name="owner_timezone">
+                    <?php foreach ($controls['availableTimezones'] as $timezoneOption): ?>
+                        <option value="<?= htmlspecialchars($timezoneOption) ?>" <?= $timezoneOption === $ownerTimezone ? 'selected' : '' ?>><?= htmlspecialchars($timezoneOption) ?></option>
+                    <?php endforeach; ?>
+                </select>
+            </label>
+            <button type="submit" class="primary">Save timezone</button>
+        </form>
+
         <h3>New objective</h3>
         <form class="admin-form" method="post" action="/admin/controls/objectives">
             <input type="hidden" name="_csrf" value="<?= htmlspecialchars((string) $csrfToken) ?>">

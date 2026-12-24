@@ -61,6 +61,21 @@ final class AdminControlsController
         return Response::redirect('/admin/controls');
     }
 
+    /** Display only; see OperationalSettings::ownerTimezone(). A plain HTML form picking from a real <select> of valid identifiers, so an invalid value should never actually arrive -- still refused rather than trusted if one somehow does. */
+    public function setTimezone(Request $request): Response
+    {
+        $timezone = (string) $request->input('owner_timezone', '');
+        try {
+            $this->settings->setOwnerTimezone($timezone);
+            $this->activityLog->record('system', "Owner set the dashboard display timezone to {$timezone} (admin dashboard).");
+        } catch (\DomainException) {
+            // Plain HTML form, not an API with a contract to enforce -- an unrecognized value is
+            // silently ignored, the same tolerance setNonNegativeCents() already applies.
+        }
+
+        return Response::redirect('/admin/controls');
+    }
+
     public function createObjective(Request $request): Response
     {
         $description = trim((string) $request->input('description', ''));

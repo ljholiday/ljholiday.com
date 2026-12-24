@@ -59,6 +59,12 @@ a {
     margin-right: auto;
 }
 
+.admin-topbar__now {
+    font-size: 0.8125rem;
+    font-variant-numeric: tabular-nums;
+    color: var(--text-muted);
+}
+
 .admin-topbar__status {
     display: flex;
     align-items: center;

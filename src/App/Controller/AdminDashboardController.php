@@ -131,6 +131,7 @@ final class AdminDashboardController
             'operating' => !$this->settings->isSuspended(),
             'lastReasonedAt' => $this->objectives->lastReasonedAt(),
             'nextReasonedAt' => $this->tasks->nextRunAt('agent.reason'),
+            'ownerTimezone' => $this->settings->ownerTimezone(),
         ], $data)));
     }
 
@@ -157,6 +158,7 @@ final class AdminDashboardController
             'ai_daily_budget_cents' => $this->settings->get('ai_daily_budget_cents', '0'),
             'total_operating_capital_cents' => $this->settings->get('total_operating_capital_cents', '0'),
             'objectives' => $this->objectives->all(),
+            'availableTimezones' => \DateTimeZone::listIdentifiers(),
         ];
     }
 

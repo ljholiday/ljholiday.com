@@ -9,7 +9,10 @@
 <body class="admin">
 <?php require __DIR__ . '/_header.php'; ?>
 <main class="admin-main">
-    <?php use LjHoliday\App\Admin\AdminStatusBadge; ?>
+    <?php
+    use LjHoliday\App\Admin\AdminStatusBadge;
+    use LjHoliday\App\Admin\AdminLocalTime;
+    ?>
     <section class="panel">
         <h2>Acquisition</h2>
 
@@ -40,7 +43,7 @@
                             <td><?= htmlspecialchars($account['platform_key']) ?></td>
                             <td><?= htmlspecialchars($account['display_handle']) ?></td>
                             <td><span class="badge <?= AdminStatusBadge::cssClass($account['status']) ?>"><?= htmlspecialchars($account['status']) ?></span></td>
-                            <td><?= htmlspecialchars((string) ($account['last_verified_at'] ?? '-')) ?></td>
+                            <td><?= htmlspecialchars(AdminLocalTime::format($account['last_verified_at'] ?? null, $ownerTimezone)) ?></td>
                             <td>
                                 <?php if ($account['status'] === 'disabled'): ?>
                                     <form method="post" action="/admin/acquisition/accounts/<?= (int) $account['id'] ?>/resume">
@@ -107,7 +110,7 @@
                             <td><?= htmlspecialchars($discovery['platform_key']) ?></td>
                             <td><?= htmlspecialchars((string) ($discovery['commercial_relevance'] ?? '-')) ?></td>
                             <td><?= htmlspecialchars((string) ($discovery['purchase_intent'] ?? '-')) ?></td>
-                            <td><?= htmlspecialchars((string) ($discovery['published_at'] ?? '-')) ?></td>
+                            <td><?= htmlspecialchars(AdminLocalTime::format($discovery['published_at'] ?? null, $ownerTimezone)) ?></td>
                         </tr>
                     <?php endforeach; ?>
                     <?php if ($row['discoveries_new'] === []): ?>
@@ -126,7 +129,7 @@
                             <td><?= htmlspecialchars($conversation['platform_key']) ?></td>
                             <td><?= htmlspecialchars($conversation['counterpart_handle']) ?></td>
                             <td><span class="badge <?= AdminStatusBadge::cssClass($conversation['status']) ?>"><?= htmlspecialchars($conversation['status']) ?></span></td>
-                            <td><?= htmlspecialchars((string) $conversation['last_interaction_at']) ?></td>
+                            <td><?= htmlspecialchars(AdminLocalTime::format($conversation['last_interaction_at'], $ownerTimezone)) ?></td>
                         </tr>
                     <?php endforeach; ?>
                     <?php if ($row['conversations_open'] === []): ?>
@@ -144,7 +147,7 @@
                             <td><?= (int) $referral['id'] ?></td>
                             <td><?= htmlspecialchars($referral['target_path']) ?></td>
                             <td><?= htmlspecialchars((string) ($referral['url'] ?? '-')) ?></td>
-                            <td><?= htmlspecialchars((string) $referral['created_at']) ?></td>
+                            <td><?= htmlspecialchars(AdminLocalTime::format($referral['created_at'], $ownerTimezone)) ?></td>
                         </tr>
                     <?php endforeach; ?>
                     <?php if ($row['referrals'] === []): ?>
@@ -164,7 +167,7 @@
                         <td><?= (int) $publication['social_account_id'] ?></td>
                         <td><?= htmlspecialchars($publication['content_type']) ?></td>
                         <td><span class="badge <?= AdminStatusBadge::cssClass($publication['status']) ?>"><?= htmlspecialchars($publication['status']) ?></span></td>
-                        <td><?= htmlspecialchars((string) $publication['created_at']) ?></td>
+                        <td><?= htmlspecialchars(AdminLocalTime::format($publication['created_at'], $ownerTimezone)) ?></td>
                     </tr>
                 <?php endforeach; ?>
                 <?php if ($acquisition['publications_queued'] === []): ?>

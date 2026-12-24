@@ -10,6 +10,7 @@
 <?php require __DIR__ . '/_header.php'; ?>
 <main class="admin-main">
     <?php
+    use LjHoliday\App\Admin\AdminLocalTime;
     $attentionItems = [];
     if ($attention['blocked_objectives'] > 0) {
         $attentionItems[] = $attention['blocked_objectives'] . ' objective(s) blocked';
@@ -87,7 +88,7 @@
             <tbody>
                 <?php foreach ($financials['recent_entries'] as $entry): ?>
                     <tr>
-                        <td><?= htmlspecialchars($entry['occurred_at']) ?></td>
+                        <td><?= htmlspecialchars(AdminLocalTime::format($entry['occurred_at'], $ownerTimezone)) ?></td>
                         <td><?= htmlspecialchars($entry['entry_type']) ?></td>
                         <td>$<?= number_format($entry['amount_cents'] / 100, 2) ?></td>
                         <td><?= htmlspecialchars($entry['source']) ?></td>

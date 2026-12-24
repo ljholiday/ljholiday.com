@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace LjHoliday\App\Business;
 
+use DateTimeZone;
+use DomainException;
 use PDO;
 
 /** Runtime-mutable business settings, distinct from deployment configuration in .env. */
@@ -93,5 +95,19 @@ final class OperationalSettings
     public function isProvenanceDisclosureReconciliationEnabled(): bool
     {
         return $this->get('provenance_disclosure_reconciliation_enabled', 'false') === 'true';
+    }
+
+    /** Display only -- every stored timestamp stays UTC regardless of this setting; it only changes how the admin dashboard renders one for the owner to read. Defaults to UTC, never guessed from the server's own clock. */
+    public function ownerTimezone(): string
+    {
+        return $this->get('owner_timezone', 'UTC') ?? 'UTC';
+    }
+
+    public function setOwnerTimezone(string $timezone): void
+    {
+        if (!in_array($timezone, DateTimeZone::listIdentifiers(), true)) {
+            throw new DomainException("Unknown timezone identifier: {$timezone}");
+        }
+        $this->set('owner_timezone', $timezone);
     }
 }

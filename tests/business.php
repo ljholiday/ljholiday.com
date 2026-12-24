@@ -43,8 +43,9 @@ $taskFailType = 'test.phase1.fail';
 // leave real suspension state changed regardless of what it was when the run started.
 $settingsForState = new OperationalSettings($pdo);
 $originalSuspended = $settingsForState->isSuspended();
+$originalOwnerTimezone = $settingsForState->ownerTimezone();
 
-$cleanup = static function () use ($pdo, $slug, $taskOkType, $taskFailType, $settingsForState, $originalSuspended): void {
+$cleanup = static function () use ($pdo, $slug, $taskOkType, $taskFailType, $settingsForState, $originalSuspended, $originalOwnerTimezone): void {
     $pdo->prepare('DELETE FROM ledger_entries WHERE external_reference LIKE ?')->execute(['test-phase1-%']);
     $pdo->prepare('DELETE FROM tasks WHERE task_type IN (?, ?)')->execute([$taskOkType, $taskFailType]);
     $pdo->prepare("DELETE FROM activity_log WHERE subject_type = 'task' AND summary LIKE ?")->execute(['%test.phase1%']);
@@ -55,6 +56,7 @@ $cleanup = static function () use ($pdo, $slug, $taskOkType, $taskFailType, $set
     } else {
         $settingsForState->resume();
     }
+    $settingsForState->setOwnerTimezone($originalOwnerTimezone);
 };
 
 $cleanup();
@@ -63,6 +65,23 @@ try {
     // Migrations are idempotent: a second run against an already-migrated database is a no-op.
     $migrator = new Migrator($pdo, dirname(__DIR__) . '/migrations', (string) $app->config('database.migration_name_pattern'));
     $check($migrator->up() === 0, 'migrate:up is a no-op once the schema is current');
+
+    // --- display-only owner timezone: storage itself is never affected ---
+    $settingsForState->setOwnerTimezone('America/Los_Angeles');
+    $check($settingsForState->ownerTimezone() === 'America/Los_Angeles', 'setOwnerTimezone() persists a valid IANA identifier');
+    $invalidTimezoneThrew = false;
+    try {
+        $settingsForState->setOwnerTimezone('Not/A/Real/Zone');
+    } catch (DomainException) {
+        $invalidTimezoneThrew = true;
+    }
+    $check($invalidTimezoneThrew, 'setOwnerTimezone() refuses an unrecognized identifier');
+    $check($settingsForState->ownerTimezone() === 'America/Los_Angeles', 'a refused timezone change leaves the previous value in place');
+    $check(\LjHoliday\App\Admin\AdminLocalTime::format(null, 'UTC') === '-', 'AdminLocalTime::format() renders a missing timestamp as a plain dash, never an empty or malformed date');
+    $check(
+        \LjHoliday\App\Admin\AdminLocalTime::format('2026-07-04 19:00:00', 'America/Los_Angeles') === 'Jul 4, 2026 12:00 PM PDT',
+        'AdminLocalTime::format() converts a stored UTC datetime to the owner\'s zone and labels it with that zone\'s own abbreviation',
+    );
 
     $products = new ProductRepository($pdo);
     $products->create($slug, 'Test Widget', 'page', ['description' => 'Phase 1 regression fixture.']);

@@ -11,6 +11,7 @@
 <main class="admin-main">
     <?php
     use LjHoliday\App\Admin\AdminStatusBadge;
+    use LjHoliday\App\Admin\AdminLocalTime;
     ?>
     <section class="panel">
         <h2>Activity</h2>
@@ -22,7 +23,7 @@
             <?php foreach ($activity['proposals'] as $proposal): ?>
                 <details>
                     <summary>
-                        <span class="when"><?= htmlspecialchars((string) $proposal['created_at']) ?></span>
+                        <span class="when"><?= htmlspecialchars(AdminLocalTime::format((string) $proposal['created_at'], $ownerTimezone)) ?></span>
                         <span class="badge <?= AdminStatusBadge::cssClass($proposal['status']) ?>"><?= htmlspecialchars($proposal['status']) ?></span>
                         <span class="action"><?= htmlspecialchars((string) ($proposal['action_type'] ?? $proposal['task_type'])) ?></span>
                         <span class="cost">$<?= number_format($proposal['cost_cents'] / 100, 4) ?></span>
@@ -111,7 +112,7 @@
             <tbody>
                 <?php foreach ($activity['events'] as $event): ?>
                     <tr>
-                        <td><?= htmlspecialchars((string) $event['occurred_at']) ?></td>
+                        <td><?= htmlspecialchars(AdminLocalTime::format((string) $event['occurred_at'], $ownerTimezone)) ?></td>
                         <td><span class="badge <?= AdminStatusBadge::cssClass($event['level']) ?>"><?= htmlspecialchars($event['level']) ?></span></td>
                         <td><?= htmlspecialchars($event['summary']) ?></td>
                     </tr>

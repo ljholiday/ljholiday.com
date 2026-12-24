@@ -38,6 +38,7 @@ return static function (Application $app): void {
     $app->router()->post('/admin/controls/suspend', [AdminControlsController::class, 'suspend'], 'admin.controls.suspend');
     $app->router()->post('/admin/controls/resume', [AdminControlsController::class, 'resume'], 'admin.controls.resume');
     $app->router()->post('/admin/controls/budget', [AdminControlsController::class, 'setBudget'], 'admin.controls.budget');
+    $app->router()->post('/admin/controls/timezone', [AdminControlsController::class, 'setTimezone'], 'admin.controls.timezone');
     $app->router()->post('/admin/controls/objectives', [AdminControlsController::class, 'createObjective'], 'admin.controls.objectives.create');
     $app->router()->post('/admin/controls/objectives/{id}', [AdminControlsController::class, 'updateObjective'], 'admin.controls.objectives.update');
     $app->router()->get('/admin/acquisition', [AdminDashboardController::class, 'acquisition'], 'admin.acquisition');

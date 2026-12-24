@@ -9,6 +9,7 @@
 <body class="admin">
 <?php require __DIR__ . '/_header.php'; ?>
 <main class="admin-main">
+    <?php use LjHoliday\App\Admin\AdminLocalTime; ?>
     <section class="panel">
         <h2>Infrastructure</h2>
 
@@ -69,7 +70,7 @@
                 <?php foreach ($infrastructure['engineering_tickets']['open'] as $ticket): ?>
                     <tr>
                         <td><?= (int) $ticket['id'] ?></td>
-                        <td><?= htmlspecialchars((string) $ticket['created_at']) ?></td>
+                        <td><?= htmlspecialchars(AdminLocalTime::format($ticket['created_at'], $ownerTimezone)) ?></td>
                         <td><?= htmlspecialchars($ticket['description']) ?></td>
                     </tr>
                 <?php endforeach; ?>
