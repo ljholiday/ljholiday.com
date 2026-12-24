@@ -280,6 +280,7 @@ try {
     ], $app->container()->get(\LjHoliday\App\Agent\Artifacts\ArtifactGeneratorRegistry::class));
 
     $settings->resume();
+    $settings->set('ai_daily_budget_cents', '100000');
     $settings->set('total_operating_capital_cents', '100000');
     $agent = new AgentService(
         $router,
