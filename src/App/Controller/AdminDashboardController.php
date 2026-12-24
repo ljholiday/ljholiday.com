@@ -66,6 +66,7 @@ final class AdminDashboardController
         private readonly CommunityRepository $communities,
         private readonly ReferralRepository $referrals,
         private readonly \LjHoliday\App\Agent\FunctionalAreaRepository $functionalAreas,
+        private readonly \LjHoliday\App\Agent\FunctionalAreaMetricsService $functionalAreaMetrics,
     ) {
     }
 
@@ -298,6 +299,72 @@ final class AdminDashboardController
             'social_publication_enabled' => $this->settings->isSocialPublicationEnabled(),
             'publications_queued' => $this->publications->queued(20),
             'businesses' => $businesses,
+            'functions' => $this->functionsData(),
+            'model_tiers' => $this->modelTiersData(),
+            'commercial_funnel' => $this->functionalAreaMetrics->commercialFunnel(),
+        ];
+    }
+
+    /** Each functional area's own allocation against its own real spend and call history today. */
+    private function functionsData(): array
+    {
+        $areaBreakdown = $this->proposals->areaBreakdown();
+        $dailyBudgetCents = (float) $this->settings->get('ai_daily_budget_cents', '0');
+
+        return array_map(
+            static function (array $area) use ($areaBreakdown, $dailyBudgetCents): array {
+                $breakdown = $areaBreakdown[$area['area_key']] ?? ['today_cost_cents' => 0.0, 'all_time_cost_cents' => 0.0, 'today_calls' => 0, 'all_time_calls' => 0];
+
+                return [
+                    'area_key' => $area['area_key'],
+                    'label' => $area['label'],
+                    'allocation_percent' => (float) $area['allocation_percent'],
+                    'today_share_cents' => $dailyBudgetCents * ((float) $area['allocation_percent'] / 100.0),
+                    'today_cost_cents' => $breakdown['today_cost_cents'],
+                    'all_time_cost_cents' => $breakdown['all_time_cost_cents'],
+                    'today_calls' => $breakdown['today_calls'],
+                    'all_time_calls' => $breakdown['all_time_calls'],
+                    'consecutive_failure_count' => (int) $area['consecutive_failure_count'],
+                    'last_failure_reason' => $area['last_failure_reason'],
+                ];
+            },
+            $this->functionalAreas->all(),
+        );
+    }
+
+    /** Resource use by model tier, independent of which function spent it -- plus the cheap tier's own triage escalation rate. */
+    private function modelTiersData(): array
+    {
+        $tierBreakdown = $this->proposals->tierBreakdown();
+        $triageStats = $this->discoveries->triageStats();
+
+        $tiers = array_map(
+            static function (\LjHoliday\App\Agent\ModelTier $tier) use ($tierBreakdown): array {
+                $breakdown = $tierBreakdown[$tier->key()] ?? ['today_cost_cents' => 0.0, 'all_time_cost_cents' => 0.0, 'today_calls' => 0, 'all_time_calls' => 0, 'all_time_failed_calls' => 0];
+
+                return [
+                    'tier' => $tier->key(),
+                    'today_cost_cents' => $breakdown['today_cost_cents'],
+                    'all_time_cost_cents' => $breakdown['all_time_cost_cents'],
+                    'today_calls' => $breakdown['today_calls'],
+                    'all_time_calls' => $breakdown['all_time_calls'],
+                    'all_time_failed_calls' => $breakdown['all_time_failed_calls'],
+                ];
+            },
+            \LjHoliday\App\Agent\ModelTier::cases(),
+        );
+
+        return [
+            'tiers' => $tiers,
+            'discovery_triage' => [
+                'pending' => $triageStats['pending'],
+                'promising' => $triageStats['promising'],
+                'discarded' => $triageStats['discarded'],
+                'promising_escalated_to_frontier' => $triageStats['promising_and_evaluated'],
+                'escalation_rate' => $triageStats['promising'] > 0
+                    ? $triageStats['promising_and_evaluated'] / $triageStats['promising']
+                    : null,
+            ],
         ];
     }
 

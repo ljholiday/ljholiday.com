@@ -81,6 +81,67 @@ final class DiscoveryRepository
         }
     }
 
+    /**
+     * Records a cheap-tier triage verdict: 'discarded' also moves status straight to
+     * 'irrelevant' in the same statement, so a discarded discovery never reaches frontier's own
+     * evaluate_discovery at all; 'promising' leaves status at 'new', simply marking it worth
+     * that later, more expensive attention first.
+     */
+    public function triage(int $id, string $verdict): void
+    {
+        if (!in_array($verdict, ['promising', 'discarded'], true)) {
+            throw new DomainException("Unknown triage verdict: {$verdict}");
+        }
+        $statement = $this->db->prepare(
+            "UPDATE discoveries SET triage_status = ?, status = IF(? = 'discarded', 'irrelevant', status)
+             WHERE id = ? AND status = 'new' AND triage_status = 'pending'",
+        );
+        $statement->execute([$verdict, $verdict, $id]);
+        if ($statement->rowCount() !== 1) {
+            throw new DomainException("No new, untriaged discovery is registered with id: {$id}");
+        }
+    }
+
+    /** @return list<array<string, mixed>> the oldest discoveries still awaiting cheap-tier triage, across every business */
+    public function pendingTriage(int $limit = 20): array
+    {
+        $statement = $this->db->prepare(
+            "SELECT * FROM discoveries WHERE status = 'new' AND triage_status = 'pending' ORDER BY created_at LIMIT " . max(1, $limit),
+        );
+        $statement->execute();
+
+        return $statement->fetchAll();
+    }
+
+    /**
+     * Across every business: how many discoveries are still awaiting cheap-tier triage,
+     * how many it has judged promising or discarded, and -- of the promising ones -- how many
+     * actually went on to frontier's own evaluate_discovery (status moves to 'evaluated') versus
+     * sitting unaddressed. This escalation rate is the real check on whether cheap-tier triage
+     * is judging well: a rate near zero means it is flagging promising discoveries frontier
+     * never actually acts on.
+     *
+     * @return array{pending: int, promising: int, discarded: int, promising_and_evaluated: int}
+     */
+    public function triageStats(): array
+    {
+        $row = $this->db->query(
+            "SELECT
+                SUM(CASE WHEN triage_status = 'pending' THEN 1 ELSE 0 END) AS pending,
+                SUM(CASE WHEN triage_status = 'promising' THEN 1 ELSE 0 END) AS promising,
+                SUM(CASE WHEN triage_status = 'discarded' THEN 1 ELSE 0 END) AS discarded,
+                SUM(CASE WHEN triage_status = 'promising' AND status = 'evaluated' THEN 1 ELSE 0 END) AS promising_and_evaluated
+             FROM discoveries",
+        )->fetch();
+
+        return [
+            'pending' => (int) ($row['pending'] ?? 0),
+            'promising' => (int) ($row['promising'] ?? 0),
+            'discarded' => (int) ($row['discarded'] ?? 0),
+            'promising_and_evaluated' => (int) ($row['promising_and_evaluated'] ?? 0),
+        ];
+    }
+
     /** @return array<string, mixed>|null */
     public function find(int $id): ?array
     {

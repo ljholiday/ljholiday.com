@@ -209,6 +209,8 @@ try {
         $app->container()->get(\LjHoliday\App\Agent\OpportunityRepository::class),
         $app->container()->get(\LjHoliday\App\Business\ProductRepository::class),
         $ledger,
+        $app->container()->get(\LjHoliday\App\Agent\FunctionalAreaMetricsService::class),
+        $app->container()->get(\LjHoliday\App\Business\DiscoveryRepository::class),
     );
 
     $originalProviderUnavailableNotified = $settings->get('provider_unavailable_notified');

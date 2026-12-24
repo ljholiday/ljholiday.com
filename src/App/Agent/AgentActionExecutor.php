@@ -67,6 +67,7 @@ final class AgentActionExecutor
         'publish_social_content',
         'respond_to_discovery',
         'reallocate_resources',
+        'triage_discovery',
     ];
 
     private const CAMPAIGN_EVALUATION_DECISIONS = ['continue', 'adjust', 'expand', 'terminate'];
@@ -155,6 +156,7 @@ final class AgentActionExecutor
             'publish_social_content' => $this->executePublishSocialContent($payload),
             'respond_to_discovery' => $this->executeRespondToDiscovery($payload),
             'reallocate_resources' => $this->executeReallocateResources($payload),
+            'triage_discovery' => $this->executeTriageDiscovery($payload),
             default => throw new DomainException("Unknown agent action type: {$actionType}"),
         };
     }
@@ -1070,6 +1072,17 @@ final class AgentActionExecutor
             level: 'info',
             requiresOwnerAttention: true,
         );
+    }
+
+    private function executeTriageDiscovery(array $payload): void
+    {
+        $discoveryId = (int) ($payload['discovery_id'] ?? 0);
+        $verdict = (string) ($payload['verdict'] ?? '');
+        if ($discoveryId <= 0) {
+            throw new DomainException('triage_discovery needs a discovery_id.');
+        }
+
+        $this->discoveries->triage($discoveryId, $verdict);
     }
 
     private function requireCampaignId(array $payload): int

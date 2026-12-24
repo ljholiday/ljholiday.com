@@ -157,6 +157,12 @@ final class ProposalContract
                 . 'string} -- changes every functional area\'s own share of the daily AI budget '
                 . 'at once; the five percentages must sum to exactly 100, and rationale must be '
                 . 'grounded in real spend-vs-outcome data, never a guess',
+            'triage_discovery' => 'triage_discovery {"discovery_id": number, "verdict": '
+                . '"promising"|"discarded"} -- the one action this cheap-tier classification '
+                . 'pass may take: judging only whether a single discovery\'s own expressed_problem '
+                . 'shows real commercial relevance worth a later, more expensive '
+                . 'evaluate_discovery, never the full judgment evaluate_discovery itself makes. '
+                . '"discarded" removes it from frontier\'s attention entirely',
         ];
     }
 

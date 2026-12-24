@@ -628,6 +628,46 @@ try {
     $healthHandler->handle([]);
     $check($accounts->find($mastodonAccountBroken)['status'] === 'needs_reauth', 'the health check marks a genuinely broken account needs_reauth');
     $check($accounts->find($blueskyAccountId)['status'] === 'active', 'one account failing its health check never touches an unrelated, healthy account\'s status');
+
+    // --- Phase 13d: SocialListeningSweepHandler -- baseline listening, free of any reasoning cycle ---
+    $accounts->markVerified($mastodonAccountId);
+    $products = $app->container()->get(\LjHoliday\App\Business\ProductRepository::class);
+    $sweepProductSlug = 'test-acq-sweep-' . bin2hex(random_bytes(6));
+    $products->create($sweepProductSlug, "{$marker} sweep product", 'digital', [], $businessId);
+    $products->publish($sweepProductSlug);
+    $sweepHandler = $app->container()->get(\LjHoliday\App\Tasks\Handlers\SocialListeningSweepHandler::class);
+
+    $discoveriesBeforeSweep = count($discoveries->forBusiness($businessId));
+    $pdo->prepare("UPDATE operational_settings SET setting_value = 'false' WHERE setting_key = 'social_listening_enabled'")->execute();
+    $sweepHandler->handle([]);
+    $check(
+        count($discoveries->forBusiness($businessId)) === $discoveriesBeforeSweep,
+        'the listening sweep does nothing while social_listening_enabled is false, never throwing',
+    );
+    $pdo->prepare("UPDATE operational_settings SET setting_value = 'true' WHERE setting_key = 'social_listening_enabled'")->execute();
+
+    $sweepHandler->handle([]);
+    $check(
+        count($discoveries->forBusiness($businessId)) === $discoveriesBeforeSweep + 1,
+        'the listening sweep searches a published product\'s own name across every active account on its own schedule, with no reasoning cycle or term chosen by this test',
+    );
+    $sweepTaskBefore = (int) $pdo->query("SELECT COUNT(*) FROM tasks WHERE task_type = 'social.listening_sweep' AND status = 'pending'")->fetchColumn();
+    $sweepHandler->handle([]);
+    $check(
+        count($discoveries->forBusiness($businessId)) === $discoveriesBeforeSweep + 1,
+        'sweeping again for the same product name finds the same post, which the unique platform/external_post_id constraint does not record twice',
+    );
+    $sweepTaskAfter = (int) $pdo->query("SELECT COUNT(*) FROM tasks WHERE task_type = 'social.listening_sweep' AND status = 'pending'")->fetchColumn();
+    $check($sweepTaskAfter > $sweepTaskBefore, 'the sweep re-enqueues its own next run every time it is called directly, same as the other self-perpetuating handlers');
+
+    $productId = $products->find($sweepProductSlug)['id'];
+    $pdo->prepare('DELETE FROM opportunities WHERE product_id = ?')->execute([$productId]);
+    $pdo->prepare('DELETE FROM ledger_entries WHERE product_id = ?')->execute([$productId]);
+    $pdo->prepare('DELETE FROM products WHERE id = ?')->execute([$productId]);
+    $keepSweepTaskId = $pdo->query("SELECT MIN(id) FROM tasks WHERE task_type = 'social.listening_sweep' AND status = 'pending'")->fetchColumn();
+    if ($keepSweepTaskId !== false && $keepSweepTaskId !== null) {
+        $pdo->prepare("DELETE FROM tasks WHERE task_type = 'social.listening_sweep' AND status = 'pending' AND id != ?")->execute([$keepSweepTaskId]);
+    }
 } finally {
     $cleanup();
 }

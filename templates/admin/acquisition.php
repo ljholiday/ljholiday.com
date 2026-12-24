@@ -30,6 +30,67 @@
             <button type="submit"><?= $acquisition['social_publication_enabled'] ? 'Disable' : 'Enable' ?></button>
         </form>
 
+        <h3>Functions</h3>
+        <table>
+            <thead><tr><th>Function</th><th>Allocation</th><th>Today: spend / share</th><th>Today calls</th><th>All-time spend</th><th>All-time calls</th><th>Status</th></tr></thead>
+            <tbody>
+                <?php foreach ($acquisition['functions'] as $function): ?>
+                    <tr>
+                        <td><?= htmlspecialchars($function['label']) ?></td>
+                        <td><?= number_format($function['allocation_percent'], 1) ?>%</td>
+                        <td>$<?= number_format($function['today_cost_cents'] / 100, 4) ?> / $<?= number_format($function['today_share_cents'] / 100, 2) ?></td>
+                        <td><?= (int) $function['today_calls'] ?></td>
+                        <td>$<?= number_format($function['all_time_cost_cents'] / 100, 4) ?></td>
+                        <td><?= (int) $function['all_time_calls'] ?></td>
+                        <td>
+                            <?php if ($function['consecutive_failure_count'] >= 3): ?>
+                                <span class="badge is-bad" title="<?= htmlspecialchars((string) $function['last_failure_reason']) ?>">blocked</span>
+                            <?php elseif ($function['consecutive_failure_count'] > 0): ?>
+                                <span class="badge is-neutral"><?= (int) $function['consecutive_failure_count'] ?> recent failure(s)</span>
+                            <?php else: ?>
+                                <span class="badge is-good">healthy</span>
+                            <?php endif; ?>
+                        </td>
+                    </tr>
+                <?php endforeach; ?>
+            </tbody>
+        </table>
+
+        <h3>Model tiers</h3>
+        <table>
+            <thead><tr><th>Tier</th><th>Today spend</th><th>Today calls</th><th>All-time spend</th><th>All-time calls</th><th>All-time failures</th></tr></thead>
+            <tbody>
+                <?php foreach ($acquisition['model_tiers']['tiers'] as $tier): ?>
+                    <tr>
+                        <td><?= htmlspecialchars($tier['tier']) ?></td>
+                        <td>$<?= number_format($tier['today_cost_cents'] / 100, 4) ?></td>
+                        <td><?= (int) $tier['today_calls'] ?></td>
+                        <td>$<?= number_format($tier['all_time_cost_cents'] / 100, 4) ?></td>
+                        <td><?= (int) $tier['all_time_calls'] ?></td>
+                        <td><?= (int) $tier['all_time_failed_calls'] ?></td>
+                    </tr>
+                <?php endforeach; ?>
+            </tbody>
+        </table>
+        <p class="note">
+            Discovery triage: <?= (int) $acquisition['model_tiers']['discovery_triage']['pending'] ?> pending,
+            <?= (int) $acquisition['model_tiers']['discovery_triage']['promising'] ?> promising,
+            <?= (int) $acquisition['model_tiers']['discovery_triage']['discarded'] ?> discarded.
+            Escalated to frontier: <?= (int) $acquisition['model_tiers']['discovery_triage']['promising_escalated_to_frontier'] ?> (<?= $acquisition['model_tiers']['discovery_triage']['escalation_rate'] !== null ? number_format($acquisition['model_tiers']['discovery_triage']['escalation_rate'] * 100, 1) . '%' : 'n/a' ?>).
+        </p>
+
+        <h3>Commercial funnel</h3>
+        <dl class="stat-grid">
+            <div><dt>Discoveries found</dt><dd><?= (int) $acquisition['commercial_funnel']['discoveries_found'] ?></dd></div>
+            <div><dt>Discoveries qualified</dt><dd><?= (int) $acquisition['commercial_funnel']['discoveries_qualified'] ?></dd></div>
+            <div><dt>Open conversations</dt><dd><?= (int) $acquisition['commercial_funnel']['open_conversations'] ?></dd></div>
+            <div><dt>Acquisition attempts completed</dt><dd><?= (int) $acquisition['commercial_funnel']['acquisition_attempts_completed'] ?></dd></div>
+            <div><dt>Product visitors (7d / all-time)</dt><dd><?= (int) $acquisition['commercial_funnel']['product_visitors_last_7_days'] ?> / <?= (int) $acquisition['commercial_funnel']['product_visitors_all_time'] ?></dd></div>
+            <div><dt>Checkout sessions initiated</dt><dd><?= (int) $acquisition['commercial_funnel']['checkout_sessions_initiated'] ?></dd></div>
+            <div><dt>Sales completed</dt><dd><?= (int) $acquisition['commercial_funnel']['sales_completed'] ?></dd></div>
+            <div><dt>Net profit</dt><dd>$<?= number_format($acquisition['commercial_funnel']['net_profit_cents'] / 100, 2) ?></dd></div>
+        </dl>
+
         <?php foreach ($acquisition['businesses'] as $row): ?>
             <h3><?= htmlspecialchars($row['business']['name']) ?></h3>
 

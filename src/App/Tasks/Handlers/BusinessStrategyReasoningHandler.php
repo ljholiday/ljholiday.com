@@ -4,7 +4,9 @@ declare(strict_types=1);
 
 namespace LjHoliday\App\Tasks\Handlers;
 
+use LjHoliday\App\Agent\FunctionalAreaMetricsService;
 use LjHoliday\App\Agent\OpportunityRepository;
+use LjHoliday\App\Business\DiscoveryRepository;
 use LjHoliday\App\Business\EngineeringTicketRepository;
 use LjHoliday\App\Business\LedgerRepository;
 use LjHoliday\App\Business\ProductRepository;
@@ -32,6 +34,8 @@ final class BusinessStrategyReasoningHandler extends FunctionalAreaReasoningHand
         private readonly OpportunityRepository $opportunities,
         private readonly ProductRepository $products,
         private readonly LedgerRepository $ledger,
+        private readonly FunctionalAreaMetricsService $metrics,
+        private readonly DiscoveryRepository $discoveries,
     ) {
         parent::__construct($areas, $objectives, $proposals, $agent, $queue, $activity, $budget, $guard);
     }
@@ -49,6 +53,8 @@ final class BusinessStrategyReasoningHandler extends FunctionalAreaReasoningHand
     protected function buildContext(array $activeObjectives): array
     {
         $areaBreakdown = $this->proposals->areaBreakdown();
+        $tierBreakdown = $this->proposals->tierBreakdown();
+        $triageStats = $this->discoveries->triageStats();
 
         $productTotals = [];
         foreach ($this->ledger->totalsByProduct() as $row) {
@@ -97,6 +103,28 @@ final class BusinessStrategyReasoningHandler extends FunctionalAreaReasoningHand
                 ],
                 $this->areas->all(),
             ),
+            // How well the cheap tier's own triage judgment is actually working: a promising
+            // verdict that frontier goes on to evaluate is the escalation this is meant to
+            // produce; a near-zero rate among many promising verdicts means triage is flagging
+            // discoveries frontier never actually acts on.
+            'model_tier_performance' => array_map(
+                static fn (string $tier): array => [
+                    'tier' => $tier,
+                    'today_cost_cents' => $tierBreakdown[$tier]['today_cost_cents'] ?? 0.0,
+                    'all_time_cost_cents' => $tierBreakdown[$tier]['all_time_cost_cents'] ?? 0.0,
+                    'today_calls' => $tierBreakdown[$tier]['today_calls'] ?? 0,
+                    'all_time_calls' => $tierBreakdown[$tier]['all_time_calls'] ?? 0,
+                    'all_time_failed_calls' => $tierBreakdown[$tier]['all_time_failed_calls'] ?? 0,
+                ],
+                array_map(static fn (\LjHoliday\App\Agent\ModelTier $t): string => $t->key(), \LjHoliday\App\Agent\ModelTier::cases()),
+            ),
+            'discovery_triage' => [
+                'pending' => $triageStats['pending'],
+                'promising' => $triageStats['promising'],
+                'discarded' => $triageStats['discarded'],
+                'promising_escalated_to_frontier' => $triageStats['promising_and_evaluated'],
+            ],
+            'commercial_funnel' => $this->metrics->commercialFunnel(),
             'engineering_tickets' => [
                 'open' => array_map(
                     static fn (array $t): array => ['id' => (int) $t['id'], 'description' => $t['description']],
@@ -138,9 +166,18 @@ final class BusinessStrategyReasoningHandler extends FunctionalAreaReasoningHand
             . 'sum to exactly 100) with a real rationale grounded in functional_areas\' own data '
             . '-- an area with a repeated consecutive_failure_count or that is clearly spending '
             . 'its share without producing anything is a reason to reduce it; one that is '
-            . 'producing results worth more attention is a reason to grow it. Do not reallocate '
-            . 'on a whim with no evidence behind it; this is the one action in the whole business '
-            . 'that moves money between every other function, not just this one\'s own budget. '
+            . 'producing results worth more attention is a reason to grow it. '
+            . 'model_tier_performance and discovery_triage are a second, independent lens on the '
+            . 'same spend -- which model class, not which function -- and a near-zero '
+            . 'promising_escalated_to_frontier against many promising verdicts means the cheap '
+            . 'tier\'s own triage judgment is miscalibrated, worth a report_technical_limitation '
+            . 'rather than a reallocation, since no allocation_percent change fixes a bad '
+            . 'classifier. commercial_funnel is the whole business\'s real outcome -- discoveries, '
+            . 'conversations, completed acquisition attempts, product visitors, checkout starts, '
+            . 'sales and net_profit_cents -- the actual measure of whether the current allocation '
+            . 'is working, not the spend figures alone. Do not reallocate on a whim with no '
+            . 'evidence behind it; this is the one action in the whole business that moves money '
+            . 'between every other function, not just this one\'s own budget. '
             . 'report_technical_limitation routes a genuine capability gap (not a commercial '
             . 'choice) to engineering -- check engineering_tickets.open before repeating a report '
             . 'already on file, and recently_resolved for a capability that may now exist. If '

@@ -39,7 +39,9 @@ use LjHoliday\App\Tasks\Handlers\PruneActivityLogHandler;
 use LjHoliday\App\Tasks\Handlers\ReconcileOrdersHandler;
 use LjHoliday\App\Tasks\Handlers\ReconcileShelfpressHandler;
 use LjHoliday\App\Tasks\Handlers\SendOutboundMailHandler;
+use LjHoliday\App\Tasks\Handlers\DiscoveryTriageHandler;
 use LjHoliday\App\Tasks\Handlers\SocialAccountHealthCheckHandler;
+use LjHoliday\App\Tasks\Handlers\SocialListeningSweepHandler;
 use LjHoliday\App\Tasks\Handlers\SocialPublishHandler;
 use LjHoliday\App\Tasks\TaskQueue;
 
@@ -551,6 +553,8 @@ $commands = [
             $app->container()->get(OwnerNotificationDailyHandler::class),
             $app->container()->get(SocialPublishHandler::class),
             $app->container()->get(SocialAccountHealthCheckHandler::class),
+            $app->container()->get(SocialListeningSweepHandler::class),
+            $app->container()->get(DiscoveryTriageHandler::class),
         ];
         $dispatcher = new Dispatcher(
             $pdo,

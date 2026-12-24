@@ -38,6 +38,7 @@
         "test:mandate-capabilities": "php tests/mandate_capabilities.php",
         "test:acquisition": "php tests/acquisition.php",
         "test:functional-areas": "php tests/functional_areas.php",
+        "test:discovery-triage": "php tests/discovery_triage.php",
         "test:e2e": "php tests/e2e.php"
     },
     "config": {
