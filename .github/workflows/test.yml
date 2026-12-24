@@ -1,0 +1,60 @@
+name: test
+
+# Issue #83: the required status check branch protection on main actually depends on. Runs
+# against a fresh MySQL service container and a fresh schema every time -- never the
+# interactive development database, never production, never a secret this application
+# itself holds in production (ANTHROPIC_API_KEY, STRIPE_SECRET_KEY, GITHUB_TOKEN and the
+# like are all left unset here; composer test:all already passes with every such integration
+# left at its safe, disabled default).
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_DATABASE: ljholiday
+          MYSQL_USER: ljholiday
+          MYSQL_PASSWORD: ci_test_password
+          MYSQL_ROOT_PASSWORD: ci_test_root_password
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          extensions: curl, pdo_mysql
+
+      - name: Install dependencies
+        run: composer install --no-interaction --prefer-dist
+
+      - name: Write CI .env
+        run: |
+          cp .env.example .env
+          sed -i 's/^APP_ENV=.*/APP_ENV=development/' .env
+          sed -i 's/^DB_PASSWORD=.*/DB_PASSWORD=ci_test_password/' .env
+
+      - name: Wait for MySQL
+        run: |
+          for i in $(seq 1 30); do
+            mysqladmin ping -h127.0.0.1 -P3306 -uljholiday -pci_test_password --silent && break
+            sleep 2
+          done
+
+      - name: Run migrations
+        run: php bin/console migrate:up
+
+      - name: Run the full test suite
+        run: composer test:all
