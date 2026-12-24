@@ -31,12 +31,11 @@ jobs:
           MYSQL_ROOT_PASSWORD: ci_test_root_password
         ports:
           - 3306:3306
-        # Credentialed: plain "mysqladmin ping" connects as the container's own invoking user
-        # with no password, which this image's root user does not have -- every retry failed
-        # "access denied," never a readiness problem, and the service was marked unhealthy
-        # despite the server's own log already showing "ready for connections".
+        # healthcheck.sh is the official mariadb image's own documented readiness probe, not
+        # mysqladmin ping -- the latter kept reporting unhealthy regardless of credentials even
+        # once the server's own log showed "ready for connections".
         options: >-
-          --health-cmd="mysqladmin ping -uroot -pci_test_root_password"
+          --health-cmd="healthcheck.sh --connect --innodb_initialized"
           --health-interval=10s
           --health-timeout=5s
           --health-retries=10
