@@ -21,8 +21,18 @@ final class EngineeringTicketRepository
     {
     }
 
-    /** @return array{id: int, created: bool} the matched or newly created ticket id, and whether this call actually created it */
-    public function report(string $description, ?string $evidence, ?int $objectiveId): array
+    /**
+     * $expectedMetricName/$baselineMetricValue are Issue #85 corrective action (#88): the
+     * specific commercial_funnel figure this limitation is expected to move, and its real
+     * value at the moment of report -- captured by the caller from
+     * FunctionalAreaMetricsService::metricValue(), never asserted here, so resolve() can later
+     * check against a real before/after pair instead of a free-text claim. Both stay null for a
+     * limitation with no single commercial figure to point at; such a ticket can still be
+     * resolved, just never verified.
+     *
+     * @return array{id: int, created: bool} the matched or newly created ticket id, and whether this call actually created it
+     */
+    public function report(string $description, ?string $evidence, ?int $objectiveId, ?string $expectedMetricName = null, ?float $baselineMetricValue = null): array
     {
         $dedupKey = hash('sha256', mb_strtolower(trim($description)));
 
@@ -36,9 +46,14 @@ final class EngineeringTicketRepository
         }
 
         $statement = $this->db->prepare(
-            'INSERT INTO engineering_tickets (objective_id, description, evidence, dedup_key, status) VALUES (?, ?, ?, ?, ?)',
+            'INSERT INTO engineering_tickets
+             (objective_id, description, evidence, expected_metric_name, baseline_metric_value, baseline_captured_at, dedup_key, status)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
         );
-        $statement->execute([$objectiveId, $description, $evidence, $dedupKey, 'open']);
+        $statement->execute([
+            $objectiveId, $description, $evidence, $expectedMetricName, $baselineMetricValue,
+            $baselineMetricValue !== null ? date('Y-m-d H:i:s') : null, $dedupKey, 'open',
+        ]);
 
         return ['id' => (int) $this->db->lastInsertId(), 'created' => true];
     }
@@ -61,12 +76,33 @@ final class EngineeringTicketRepository
         return $statement->fetchAll();
     }
 
-    public function resolve(int $id, string $resolutionSummary): void
+    /**
+     * $verifiedMetricValue is Issue #85 corrective action (#88): the same expected_metric_name
+     * re-measured right now by the caller (FunctionalAreaMetricsService::metricValue()), never
+     * asserted in $resolutionSummary's free text. When this ticket has a baseline_metric_value
+     * on file, verification_outcome is set here from the real comparison -- 'effective' only if
+     * the re-measured value is strictly better than the baseline, 'ineffective' otherwise
+     * (including unchanged) -- so a resolution that did not actually move the thing it claimed
+     * to fix is never indistinguishable from one that did. Null when this ticket was never
+     * given a metric to verify against; such a ticket resolves exactly as before, with no
+     * verification claim either way.
+     */
+    public function resolve(int $id, string $resolutionSummary, ?float $verifiedMetricValue = null): void
     {
+        $ticket = $this->find($id);
+        $outcome = null;
+        if ($ticket !== null && $verifiedMetricValue !== null && $ticket['baseline_metric_value'] !== null) {
+            $outcome = $verifiedMetricValue > (float) $ticket['baseline_metric_value'] ? 'effective' : 'ineffective';
+        }
+
         $statement = $this->db->prepare(
-            "UPDATE engineering_tickets SET status = 'resolved', resolution_summary = ?, resolved_at = NOW() WHERE id = ? AND status = 'open'",
+            "UPDATE engineering_tickets SET status = 'resolved', resolution_summary = ?, resolved_at = NOW(),
+             verified_metric_value = ?, verified_at = ?, verification_outcome = ?
+             WHERE id = ? AND status = 'open'",
         );
-        $statement->execute([$resolutionSummary, $id]);
+        $statement->execute([
+            $resolutionSummary, $verifiedMetricValue, $verifiedMetricValue !== null ? date('Y-m-d H:i:s') : null, $outcome, $id,
+        ]);
     }
 
     /**

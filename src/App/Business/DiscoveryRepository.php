@@ -186,4 +186,22 @@ final class DiscoveryRepository
 
         return $exists !== false;
     }
+
+    /** Issue #85 corrective action (#86): has this specific business ever had a discovery of its own, any status, any time -- the per-business signal existsPromisingUntouched() cannot give, since that one is deliberately global. */
+    public function existsForBusiness(int $businessId): bool
+    {
+        $statement = $this->db->prepare('SELECT 1 FROM discoveries WHERE business_id = ? LIMIT 1');
+        $statement->execute([$businessId]);
+
+        return $statement->fetchColumn() !== false;
+    }
+
+    /** Issue #85 corrective action (#87): how many discoveries, any status, were ever recorded directly against this objective -- discoveries.objective_id already carries this. */
+    public function countForObjective(int $objectiveId): int
+    {
+        $statement = $this->db->prepare('SELECT COUNT(*) FROM discoveries WHERE objective_id = ?');
+        $statement->execute([$objectiveId]);
+
+        return (int) $statement->fetchColumn();
+    }
 }

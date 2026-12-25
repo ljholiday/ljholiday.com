@@ -64,6 +64,10 @@ final class EngineeringReasoningHandler extends FunctionalAreaReasoningHandler
                     'id' => (int) $t['id'],
                     'description' => $t['description'],
                     'resolution_summary' => $t['resolution_summary'],
+                    'expected_metric_name' => $t['expected_metric_name'],
+                    'baseline_metric_value' => $t['baseline_metric_value'] !== null ? (float) $t['baseline_metric_value'] : null,
+                    'verified_metric_value' => $t['verified_metric_value'] !== null ? (float) $t['verified_metric_value'] : null,
+                    'verification_outcome' => $t['verification_outcome'],
                 ],
                 $this->tickets->recentlyResolved(5),
             ),
@@ -94,6 +98,12 @@ final class EngineeringReasoningHandler extends FunctionalAreaReasoningHandler
             'sandbox_job' => null,
             'deploy_job' => null,
             'pr_number' => $ticket['pr_number'] !== null ? (int) $ticket['pr_number'] : null,
+            // Issue #85 corrective action (#88): the figure, and its value at report time,
+            // resolve_ticket will automatically re-measure and compare the moment this ticket
+            // is resolved -- null when this limitation never named one, in which case it
+            // resolves exactly as before, with no verification claim either way.
+            'expected_metric_name' => $ticket['expected_metric_name'],
+            'baseline_metric_value' => $ticket['baseline_metric_value'] !== null ? (float) $ticket['baseline_metric_value'] : null,
         ];
 
         if ($ticket['sandbox_job_id'] !== null) {
@@ -151,7 +161,14 @@ final class EngineeringReasoningHandler extends FunctionalAreaReasoningHandler
             . 'different next step, or record a note explaining why the ticket cannot proceed '
             . 'right now. resolve_ticket ({"ticket_id", "resolution_summary"}) only once the '
             . 'fix is actually deployed and you have real evidence it resolved the reported '
-            . 'limitation, not merely merged. If open_tickets is empty, record a brief note '
-            . 'saying so.';
+            . 'limitation, not merely merged -- when a ticket carries an expected_metric_name, '
+            . 'resolving it automatically re-measures that exact figure and compares it to '
+            . 'baseline_metric_value, recorded as verification_outcome regardless of what '
+            . 'resolution_summary says, so resolve only once you expect that comparison to '
+            . 'actually favor the fix, not merely once the deploy succeeded. recently_resolved '
+            . 'showing verification_outcome "ineffective" is not a closed matter -- it is the '
+            . 'same open gap, measurably unresolved, and business_strategy is the one who '
+            . 'decides whether to report it again. If open_tickets is empty, record a brief '
+            . 'note saying so.';
     }
 }

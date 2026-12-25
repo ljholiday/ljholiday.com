@@ -209,6 +209,8 @@ try {
         $ledger,
         $app->container()->get(\LjHoliday\App\Agent\FunctionalAreaMetricsService::class),
         $app->container()->get(\LjHoliday\App\Business\DiscoveryRepository::class),
+        $app->container()->get(\LjHoliday\App\Business\PageViewRepository::class),
+        $app->container()->get(\LjHoliday\App\Business\OperationalSettings::class),
     );
 
     $originalProviderUnavailableNotified = $settings->get('provider_unavailable_notified');

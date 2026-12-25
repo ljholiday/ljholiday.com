@@ -149,4 +149,13 @@ final class SocialConversationRepository
     {
         return $this->db->query("SELECT 1 FROM social_conversations WHERE status = 'awaiting_reply' LIMIT 1")->fetchColumn() !== false;
     }
+
+    /** Issue #85 corrective action (#86): has this specific business ever had a conversation of its own, any status, any time. */
+    public function existsForBusiness(int $businessId): bool
+    {
+        $statement = $this->db->prepare('SELECT 1 FROM social_conversations WHERE business_id = ? LIMIT 1');
+        $statement->execute([$businessId]);
+
+        return $statement->fetchColumn() !== false;
+    }
 }

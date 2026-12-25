@@ -108,6 +108,7 @@ final class AgentActionExecutor
         private readonly ReferralRepository $referrals,
         private readonly FunctionalAreaRepository $functionalAreas,
         private readonly EngineeringRegistryClient $engineeringRegistry,
+        private readonly FunctionalAreaMetricsService $metrics,
     ) {
     }
 
@@ -769,7 +770,21 @@ final class AgentActionExecutor
             }
         }
 
-        $ticket = $this->engineeringTickets->report($description, $evidence !== '' ? $evidence : null, $objectiveId);
+        // Issue #85 corrective action (#88): when the model names which commercial_funnel
+        // figure this limitation is expected to move, the real value is captured right now,
+        // never trusted from the payload -- so resolve_ticket can later check a real
+        // before/after pair. metricValue() throws on an unknown name, surfaced as the usual
+        // structural rejection rather than silently recording a bogus baseline.
+        $expectedMetric = isset($payload['expected_metric']) ? (string) $payload['expected_metric'] : null;
+        $baseline = $expectedMetric !== null ? $this->metrics->metricValue($expectedMetric) : null;
+
+        $ticket = $this->engineeringTickets->report(
+            $description,
+            $evidence !== '' ? $evidence : null,
+            $objectiveId,
+            $expectedMetric,
+            $baseline,
+        );
         $this->activity->record(
             category: 'agent',
             summary: $ticket['created']
@@ -1001,11 +1016,12 @@ final class AgentActionExecutor
         $decision = (string) ($payload['decision'] ?? '');
         $narrative = trim((string) ($payload['narrative'] ?? ''));
         $metrics = is_array($payload['metrics'] ?? null) ? $payload['metrics'] : [];
-        if (!in_array($decision, self::CAMPAIGN_EVALUATION_DECISIONS, true) || $narrative === '') {
-            throw new DomainException('evaluate_campaign needs a campaign_id, a non-empty narrative and a continue/adjust/expand/terminate decision.');
+        if (!in_array($decision, self::CAMPAIGN_EVALUATION_DECISIONS, true) || $narrative === '' || !is_numeric($payload['primary_metric_value'] ?? null)) {
+            throw new DomainException('evaluate_campaign needs a campaign_id, a non-empty narrative, a continue/adjust/expand/terminate decision and a numeric primary_metric_value.');
         }
+        $primaryMetricValue = (float) $payload['primary_metric_value'];
 
-        $this->campaigns->recordEvaluation($campaignId, $metrics, $narrative, $decision);
+        $this->campaigns->recordEvaluation($campaignId, $metrics, $narrative, $decision, $primaryMetricValue);
         if ($decision === 'terminate') {
             $this->campaigns->terminate($campaignId);
         }
@@ -1160,10 +1176,23 @@ final class AgentActionExecutor
             throw new DomainException('resolve_ticket needs a non-empty resolution_summary.');
         }
 
-        $this->engineeringTickets->resolve($ticketId, $resolutionSummary);
+        // Issue #85 corrective action (#88): re-measured right now, the same way the baseline
+        // was captured at report time -- never trusted from $resolutionSummary's free text.
+        $ticket = $this->engineeringTickets->find($ticketId);
+        $verifiedValue = $ticket['expected_metric_name'] !== null
+            ? $this->metrics->metricValue($ticket['expected_metric_name'])
+            : null;
+
+        $this->engineeringTickets->resolve($ticketId, $resolutionSummary, $verifiedValue);
+
+        $outcomeNote = $verifiedValue === null
+            ? ''
+            : ($verifiedValue > (float) $ticket['baseline_metric_value']
+                ? " Verified effective: {$ticket['expected_metric_name']} moved from {$ticket['baseline_metric_value']} to {$verifiedValue}."
+                : " Not yet verified effective: {$ticket['expected_metric_name']} is still {$verifiedValue}, no better than the {$ticket['baseline_metric_value']} recorded when reported.");
         $this->activity->record(
             category: 'agent',
-            summary: "Resolved engineering ticket #{$ticketId}: {$resolutionSummary}",
+            summary: "Resolved engineering ticket #{$ticketId}: {$resolutionSummary}{$outcomeNote}",
             requiresOwnerAttention: true,
         );
     }

@@ -439,7 +439,7 @@ try {
     $campaigns->activate($campaignId);
     $check($campaigns->find($campaignId)['status'] === 'active', 'activate() also succeeds from paused, resuming the campaign');
 
-    $evaluationId = $campaigns->recordEvaluation($campaignId, ['new_discoveries' => 3], 'Engagement is modest but positive.', 'adjust');
+    $evaluationId = $campaigns->recordEvaluation($campaignId, ['new_discoveries' => 3], 'Engagement is modest but positive.', 'adjust', 3.0);
     $check($evaluationId > 0 && $campaigns->find($campaignId)['status'] === 'active', 'recordEvaluation() with decision=adjust records the evaluation without changing campaign status');
     $campaigns->terminate($campaignId);
     $check($campaigns->find($campaignId)['status'] === 'terminated', 'terminate() moves an active campaign to terminated');
@@ -475,7 +475,7 @@ try {
     $check($campaigns->find($executorCampaignId)['content_strategy'] === 'Lead with a free sample disclosure.', 'update_campaign_strategy actually persists through the action executor');
     $executor->execute('pause_campaign', ['campaign_id' => $executorCampaignId]);
     $check($campaigns->find($executorCampaignId)['status'] === 'paused', 'pause_campaign actually persists through the action executor');
-    $executor->execute('evaluate_campaign', ['campaign_id' => $executorCampaignId, 'narrative' => 'No measurable conversions yet.', 'decision' => 'terminate', 'metrics' => ['conversions' => 0]]);
+    $executor->execute('evaluate_campaign', ['campaign_id' => $executorCampaignId, 'narrative' => 'No measurable conversions yet.', 'decision' => 'terminate', 'primary_metric_value' => 0, 'metrics' => ['conversions' => 0]]);
     $check($campaigns->find($executorCampaignId)['status'] === 'terminated', 'evaluate_campaign with decision=terminate also terminates the campaign through the action executor');
     $check(count($campaigns->evaluationsFor($executorCampaignId)) === 1, 'the campaign evaluation itself was recorded');
 

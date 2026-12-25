@@ -8,6 +8,7 @@ use LjHoliday\App\Business\BusinessRepository;
 use LjHoliday\App\Business\CampaignRepository;
 use LjHoliday\App\Business\CommunityRepository;
 use LjHoliday\App\Business\DiscoveryRepository;
+use LjHoliday\App\Business\ProductRepository;
 use LjHoliday\App\Business\ReferralRepository;
 use LjHoliday\App\Business\SocialAccountRepository;
 use LjHoliday\App\Business\SocialConversationRepository;
@@ -35,6 +36,7 @@ final class AcquisitionReasoningHandler extends FunctionalAreaReasoningHandler
         private readonly CommunityRepository $communities,
         private readonly ReferralRepository $referrals,
         private readonly SocialConversationRepository $conversations,
+        private readonly ProductRepository $products,
     ) {
         parent::__construct($areas, $objectives, $proposals, $agent, $activity, $guard);
     }
@@ -48,7 +50,41 @@ final class AcquisitionReasoningHandler extends FunctionalAreaReasoningHandler
     {
         return $this->discoveries->existsPromisingUntouched()
             || $this->conversations->existsAwaitingReply()
-            || $this->campaigns->existsActive();
+            || $this->campaigns->existsActive()
+            || $this->existsColdObjectiveNeedingAttention();
+    }
+
+    /**
+     * Issue #85 corrective action (#86): the three reactive signals above all require some
+     * activity to already exist somewhere in the whole portfolio before this area ever gets a
+     * turn -- a business with a published product and an active objective, but genuinely zero
+     * discoveries, campaigns, conversations or connected social accounts of its own, could
+     * otherwise never surface here, for as long as that state held, regardless of every other
+     * business's own activity. This is the proactive counterpart: true the moment any active
+     * objective's own business has nothing of its own to react to yet, so acquisition still
+     * gets a turn and can judge, from the full businesses context buildContext() already
+     * assembles for every active objective's business, whether run_social_listening or a fresh
+     * create_campaign is the right first move.
+     */
+    private function existsColdObjectiveNeedingAttention(): bool
+    {
+        foreach ($this->objectives->all('active') as $objective) {
+            $businessId = (int) $objective['business_id'];
+
+            if ($this->discoveries->existsForBusiness($businessId)
+                || $this->campaigns->existsForBusiness($businessId)
+                || $this->conversations->existsForBusiness($businessId)
+                || $this->socialAccounts->activeForBusiness($businessId) !== []
+            ) {
+                continue;
+            }
+
+            if ($this->products->existsPublishedForBusiness($businessId)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     public function allowedActions(): array
@@ -76,6 +112,17 @@ final class AcquisitionReasoningHandler extends FunctionalAreaReasoningHandler
                         'slug' => $business['slug'] ?? null,
                         'name' => $business['name'] ?? null,
                         'value_proposition' => $business['value_proposition'] ?? null,
+                        // Issue #85 corrective action (#86): true the moment this business has a
+                        // published product and no discovery, campaign, conversation or active
+                        // social account of its own -- the exact condition
+                        // existsColdObjectiveNeedingAttention() checks across the whole
+                        // portfolio to decide whether this area gets a turn at all, surfaced
+                        // here per business so the model can tell which of several active
+                        // objectives' businesses is the one that actually woke it up.
+                        'no_acquisition_activity_of_its_own' => !$this->discoveries->existsForBusiness($businessId)
+                            && !$this->campaigns->existsForBusiness($businessId)
+                            && !$this->conversations->existsForBusiness($businessId)
+                            && $this->socialAccounts->activeForBusiness($businessId) === [],
                         'connected_accounts' => array_map(
                             static fn (array $a): array => [
                                 'id' => (int) $a['id'],
@@ -112,6 +159,13 @@ final class AcquisitionReasoningHandler extends FunctionalAreaReasoningHandler
                                     'channels' => $c['channels'],
                                     'content_strategy' => $c['content_strategy'],
                                     'latest_evaluation' => $evaluations[0] ?? null,
+                                    // Issue #85 corrective action (#88): how many consecutive
+                                    // 'adjust' evaluations in a row showed no improvement in
+                                    // primary_metric_value -- evaluate_campaign is refused once
+                                    // this reaches 3 and the next decision is still 'adjust'
+                                    // with no improvement, so this is visible before that
+                                    // happens, not only discovered through a rejection.
+                                    'consecutive_no_improvement_evaluations' => (int) $c['consecutive_no_improvement_evaluations'],
                                 ];
                             },
                             $this->campaigns->forBusiness($businessId, 'active'),
@@ -164,12 +218,20 @@ final class AcquisitionReasoningHandler extends FunctionalAreaReasoningHandler
             . 'someone who has not already reached out, and only to an already-evaluated '
             . 'discovery whose community is not marked avoid. A campaign needs an '
             . 'acquisition_hypothesis grounded in where real prospects actually are, not a guess; '
-            . 'evaluate_campaign with a real decision (continue/adjust/expand/terminate) once it '
-            . 'has run long enough to show something. publish_social_content and '
-            . 'respond_to_discovery are refused unless publication is separately enabled, exactly '
-            . 'like every other publish action in this business. If recent_proposals shows a '
-            . 'rejected or failed attempt, address its specific rejection_reason before repeating '
-            . 'a similar action. If nothing here is currently actionable, record a brief note '
-            . 'explaining what you are waiting on, rather than inventing busywork.';
+            . 'evaluate_campaign with a real decision (continue/adjust/expand/terminate) and a '
+            . 'primary_metric_value -- the one number success_criteria is actually judged '
+            . 'against -- once a campaign has run long enough to show something; a campaign '
+            . 'whose consecutive_no_improvement_evaluations is already 3 will have a further '
+            . 'identical \'adjust\' refused, so pick expand, terminate, or a materially '
+            . 'different change instead. publish_social_content and respond_to_discovery are '
+            . 'refused unless publication is separately enabled, exactly like every other '
+            . 'publish action in this business. A business whose no_acquisition_activity_of_its_own '
+            . 'is true has a published product and an active objective naming it, but nothing '
+            . 'of its own yet -- that is exactly why you were given a turn; run_social_listening '
+            . 'or a first create_campaign grounded in its own value_proposition is the right '
+            . 'move, not waiting for a signal from an unrelated business. If recent_proposals '
+            . 'shows a rejected or failed attempt, address its specific rejection_reason before '
+            . 'repeating a similar action. If nothing here is currently actionable, record a '
+            . 'brief note explaining what you are waiting on, rather than inventing busywork.';
     }
 }

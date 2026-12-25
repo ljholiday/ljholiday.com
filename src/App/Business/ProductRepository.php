@@ -123,6 +123,15 @@ final class ProductRepository
         }, $rows);
     }
 
+    /** Issue #85 corrective action (#86): does this specific business have at least one published product right now. */
+    public function existsPublishedForBusiness(int $businessId): bool
+    {
+        $statement = $this->db->prepare("SELECT 1 FROM products WHERE business_id = ? AND status = 'published' LIMIT 1");
+        $statement->execute([$businessId]);
+
+        return $statement->fetchColumn() !== false;
+    }
+
     public function isReservedSlug(string $slug): bool
     {
         return in_array($slug, ReservedSlugs::ALL, true);

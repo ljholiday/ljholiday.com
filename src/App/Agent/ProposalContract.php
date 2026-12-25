@@ -95,9 +95,14 @@ final class ProposalContract
                 . '"to_version": number} -- restores an earlier presentation version as a new '
                 . 'version; nothing is ever deleted',
             'report_technical_limitation' => 'report_technical_limitation {"description": string, '
-                . '"evidence": string|null, "objective_id": number|null} -- reports a missing '
-                . 'capability (not a commercial decision) to engineering; deduplicated against any '
-                . 'other still-open report of the same limitation',
+                . '"evidence": string|null, "objective_id": number|null, "expected_metric": '
+                . 'string|null} -- reports a missing capability (not a commercial decision) to '
+                . 'engineering; deduplicated against any other still-open report of the same '
+                . 'limitation. expected_metric, when this limitation blocks a measurable '
+                . 'commercial outcome, must be one of commercial_funnel\'s own keys (e.g. '
+                . '"product_visitors_all_time") -- its real current value is captured now as a '
+                . 'baseline, and resolve_ticket later re-measures the same key to check whether '
+                . 'the fix actually moved it, rather than trusting a resolution summary alone',
             'run_social_listening' => 'run_social_listening {"business_id": number, "query": '
                 . 'string, "objective_id": number|null, "platform_key": string|null, "limit": '
                 . 'number|null (1-50, default 20)} -- searches every connected, active social '
@@ -137,8 +142,13 @@ final class ProposalContract
             'pause_campaign' => 'pause_campaign {"campaign_id": number}',
             'terminate_campaign' => 'terminate_campaign {"campaign_id": number}',
             'evaluate_campaign' => 'evaluate_campaign {"campaign_id": number, "decision": '
-                . '"continue"|"adjust"|"expand"|"terminate", "narrative": string, "metrics": '
-                . 'object|null} -- a "terminate" decision also terminates the campaign',
+                . '"continue"|"adjust"|"expand"|"terminate", "narrative": string, '
+                . '"primary_metric_value": number, "metrics": object|null} -- '
+                . 'primary_metric_value is the one number success_criteria is actually judged '
+                . 'against (e.g. conversions this period), compared against the value you '
+                . 'reported last time: a fourth consecutive "adjust" with no improvement is '
+                . 'refused, so pick expand, terminate, or a materially different change once '
+                . 'that happens; a "terminate" decision also terminates the campaign',
             'publish_social_content' => 'publish_social_content {"business_id": number, '
                 . '"social_account_id": number, "body": string, "campaign_id": number|null, '
                 . '"dedup_key": string|null} -- an original, non-promotional-spam post; drafts '
@@ -180,7 +190,11 @@ final class ProposalContract
                 . '{} for deploy, or {"reason": string} for rollback',
             'resolve_ticket' => 'resolve_ticket {"ticket_id": number, "resolution_summary": '
                 . 'string} -- closes an engineering ticket; use only once a fix is actually '
-                . 'deployed and verified, never merely merged',
+                . 'deployed and verified, never merely merged. If this ticket named an '
+                . 'expected_metric when reported, that figure is re-measured automatically at '
+                . 'the moment of resolution and compared to its baseline -- recorded as '
+                . 'verification_outcome, visible to a later cycle regardless of what '
+                . 'resolution_summary claims',
         ];
     }
 

@@ -9,6 +9,8 @@ use LjHoliday\App\Agent\OpportunityRepository;
 use LjHoliday\App\Business\DiscoveryRepository;
 use LjHoliday\App\Business\EngineeringTicketRepository;
 use LjHoliday\App\Business\LedgerRepository;
+use LjHoliday\App\Business\OperationalSettings;
+use LjHoliday\App\Business\PageViewRepository;
 use LjHoliday\App\Business\ProductRepository;
 
 /**
@@ -36,6 +38,8 @@ final class BusinessStrategyReasoningHandler extends FunctionalAreaReasoningHand
         private readonly LedgerRepository $ledger,
         private readonly FunctionalAreaMetricsService $metrics,
         private readonly DiscoveryRepository $discoveries,
+        private readonly PageViewRepository $pageViews,
+        private readonly OperationalSettings $settings,
     ) {
         parent::__construct($areas, $objectives, $proposals, $agent, $activity, $guard);
     }
@@ -74,16 +78,29 @@ final class BusinessStrategyReasoningHandler extends FunctionalAreaReasoningHand
 
         return [
             'active_objectives' => $activeObjectives,
+            // Issue #85 corrective action (#87): gates publish_social_content and
+            // respond_to_discovery across the whole business -- shown once here, not per
+            // objective, so a flat commercial_funnel is distinguishable from one blocked by
+            // this setting rather than by genuine inactivity.
+            'social_publication_enabled' => $this->settings->isSocialPublicationEnabled(),
             // Each active objective's own real opportunity/product lifecycle -- the one piece
             // of visibility this area needs to judge when an objective genuinely is done, since
             // set_objective is exclusively this area's own action and no other area's context
-            // carries objective status at all.
+            // carries objective status at all. acquisition_activity (#87) adds what this
+            // handler never showed before: whether acquisition has done anything of its own
+            // for this objective at all (discoveries_count/campaigns_count both zero) versus
+            // done something and gotten nowhere (a campaign exists, but
+            // latest_campaign_primary_metric_value and
+            // latest_campaign_consecutive_no_improvement_evaluations show it is not moving) --
+            // previously indistinguishable from each other and from a genuinely new objective.
             'objective_progress' => array_map(
                 fn (array $o): array => [
                     'objective_id' => (int) $o['id'],
+                    'acquisition_activity' => $this->metrics->objectiveAcquisitionActivity((int) $o['id']),
                     'opportunities' => array_map(
                         function (array $opp) use ($productTotals): array {
                             $product = $opp['product_id'] !== null ? $this->products->findById((int) $opp['product_id']) : null;
+                            $visitors = $product !== null ? $this->pageViews->totalsForSlug('product', $product['slug']) : null;
 
                             return [
                                 'opportunity_id' => (int) $opp['id'],
@@ -91,6 +108,8 @@ final class BusinessStrategyReasoningHandler extends FunctionalAreaReasoningHand
                                 'product_slug' => $product['slug'] ?? null,
                                 'product_status' => $product['status'] ?? null,
                                 'product_revenue_cents' => $product !== null ? (int) ($productTotals[$product['slug']] ?? 0) : null,
+                                'product_visitors_last_7_days' => $visitors['last_7_days'] ?? null,
+                                'product_visitors_all_time' => $visitors['all_time'] ?? null,
                             ];
                         },
                         $this->opportunities->allForObjective((int) $o['id']),
@@ -152,8 +171,21 @@ final class BusinessStrategyReasoningHandler extends FunctionalAreaReasoningHand
                     static fn (array $t): array => ['id' => (int) $t['id'], 'description' => $t['description']],
                     $this->engineeringTickets->open(20),
                 ),
+                // verification_outcome (#88) is the field that actually answers "did the fix
+                // work": 'ineffective' means the metric named when this was reported still has
+                // not moved, regardless of what resolution_summary claims -- this is not
+                // solved, it is the same open gap, and report_technical_limitation is still
+                // available for it.
                 'recently_resolved' => array_map(
-                    static fn (array $t): array => ['id' => (int) $t['id'], 'description' => $t['description'], 'resolution_summary' => $t['resolution_summary']],
+                    static fn (array $t): array => [
+                        'id' => (int) $t['id'],
+                        'description' => $t['description'],
+                        'resolution_summary' => $t['resolution_summary'],
+                        'expected_metric_name' => $t['expected_metric_name'],
+                        'baseline_metric_value' => $t['baseline_metric_value'] !== null ? (float) $t['baseline_metric_value'] : null,
+                        'verified_metric_value' => $t['verified_metric_value'] !== null ? (float) $t['verified_metric_value'] : null,
+                        'verification_outcome' => $t['verification_outcome'],
+                    ],
                     $this->engineeringTickets->recentlyResolved(5),
                 ),
             ],
@@ -201,11 +233,23 @@ final class BusinessStrategyReasoningHandler extends FunctionalAreaReasoningHand
             . 'outcome -- discoveries, conversations, completed acquisition attempts, product '
             . 'visitors, checkout starts, sales and net_profit_cents -- the actual measure of '
             . 'whether the current weighting is working, not the spend or token figures alone. '
-            . 'Do not reallocate on a whim with no evidence behind it; this is the one action in '
-            . 'the whole business that changes how every other function\'s own turns are weighted. '
+            . 'Each objective\'s own acquisition_activity and per-opportunity '
+            . 'product_visitors_all_time let you tell apart, for one stalled objective: zero '
+            . 'discoveries_count and campaigns_count (nothing has been tried yet -- a reason to '
+            . 'wait or to check why acquisition has not picked it up, not to call it blocked), a '
+            . 'campaign that exists with a flat latest_campaign_primary_metric_value and a '
+            . 'rising latest_campaign_consecutive_no_improvement_evaluations (tried and not '
+            . 'working), and social_publication_enabled being false while discoveries sit ready '
+            . '(blocked by your own gating setting, not by acquisition\'s effort). Do not '
+            . 'reallocate on a whim with no evidence behind it; this is the one action in the '
+            . 'whole business that changes how every other function\'s own turns are weighted. '
             . 'report_technical_limitation routes a genuine capability gap (not a commercial '
-            . 'choice) to engineering -- check engineering_tickets.open before repeating a report '
-            . 'already on file, and recently_resolved for a capability that may now exist. If '
+            . 'choice) to engineering -- name expected_metric when the gap blocks a specific '
+            . 'commercial_funnel figure, so resolve_ticket can later verify the fix actually '
+            . 'moved it. Check engineering_tickets.open before repeating a report already on '
+            . 'file; recently_resolved with verification_outcome "effective" is a real capability '
+            . 'gained, but "ineffective" is the same gap still open regardless of its '
+            . 'resolution_summary -- report it again rather than assuming it was handled. If '
             . 'nothing here currently needs your attention, record a brief note saying so, rather '
             . 'than reallocating or changing an objective without real cause.';
     }
