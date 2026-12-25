@@ -14,6 +14,16 @@ use PDO;
  */
 final class CampaignRepository
 {
+    /**
+     * Issue #85 corrective action (#88): how many consecutive 'adjust' evaluations with no
+     * measurable improvement in primary_metric_value a campaign may accumulate before
+     * recordEvaluation() refuses a further identical 'adjust' and forces a genuinely different
+     * decision (continue, expand or terminate) instead -- the same auto-block threshold used
+     * elsewhere in this codebase (FunctionalAreaReasoningHandler::MAX_CONSECUTIVE_REASONING_FAILURES),
+     * so one campaign cannot accumulate indefinitely many unproductive rounds.
+     */
+    private const MAX_CONSECUTIVE_NO_IMPROVEMENT_ADJUSTMENTS = 3;
+
     public function __construct(private readonly PDO $db)
     {
     }
@@ -86,22 +96,53 @@ final class CampaignRepository
         $statement->execute([$campaignId, $socialAccountId]);
     }
 
-    /** @param array<string, mixed> $metrics */
-    public function recordEvaluation(int $campaignId, array $metrics, string $narrative, string $decision): int
+    /**
+     * $primaryMetricValue is the one number the evaluator is actually judging this campaign
+     * against -- whatever success_criteria names (conversions, signups, replies, ...) -- kept
+     * separate from the freeform $metrics blob precisely so it can be compared cycle over
+     * cycle without parsing arbitrary keys. Issue #85 corrective action (#88): refuses a fourth
+     * (or later) consecutive 'adjust' decision that still shows no improvement over the
+     * previous recorded value, the same way every other structural refusal in this codebase
+     * throws DomainException for AgentService::act() to settle as a rejection -- recent_proposals
+     * then carries this exact reason back to the next reasoning cycle.
+     *
+     * @param array<string, mixed> $metrics
+     */
+    public function recordEvaluation(int $campaignId, array $metrics, string $narrative, string $decision, float $primaryMetricValue): int
     {
         if (!in_array($decision, ['continue', 'adjust', 'expand', 'terminate'], true)) {
             throw new DomainException("Unknown campaign evaluation decision: {$decision}");
         }
-        if ($this->find($campaignId) === null) {
+        $campaign = $this->find($campaignId);
+        if ($campaign === null) {
             throw new DomainException("No campaign is registered with id: {$campaignId}");
         }
 
-        $statement = $this->db->prepare(
-            'INSERT INTO campaign_evaluations (campaign_id, metrics, narrative, decision) VALUES (?, ?, ?, ?)',
-        );
-        $statement->execute([$campaignId, json_encode($metrics, JSON_THROW_ON_ERROR), $narrative, $decision]);
+        $priorStreak = (int) $campaign['consecutive_no_improvement_evaluations'];
+        $previous = $this->evaluationsFor($campaignId)[0] ?? null;
+        $previousValue = $previous !== null ? (float) $previous['primary_metric_value'] : null;
+        $isNoImprovement = $previousValue === null ? $primaryMetricValue <= 0.0 : $primaryMetricValue <= $previousValue;
 
-        return (int) $this->db->lastInsertId();
+        if ($decision === 'adjust' && $isNoImprovement && $priorStreak >= self::MAX_CONSECUTIVE_NO_IMPROVEMENT_ADJUSTMENTS) {
+            throw new DomainException(
+                "Campaign {$campaignId} has had {$priorStreak} consecutive 'adjust' evaluations with no "
+                . "improvement in its primary metric (now {$primaryMetricValue}, no better than the last "
+                . 'recorded ' . ($previousValue ?? 0.0) . '). Choose expand, terminate, or a materially '
+                . 'different next step instead of another adjust.',
+            );
+        }
+
+        $statement = $this->db->prepare(
+            'INSERT INTO campaign_evaluations (campaign_id, metrics, narrative, decision, primary_metric_value) VALUES (?, ?, ?, ?, ?)',
+        );
+        $statement->execute([$campaignId, json_encode($metrics, JSON_THROW_ON_ERROR), $narrative, $decision, $primaryMetricValue]);
+        $evaluationId = (int) $this->db->lastInsertId();
+
+        $newStreak = ($decision === 'adjust' && $isNoImprovement) ? $priorStreak + 1 : 0;
+        $this->db->prepare('UPDATE campaigns SET consecutive_no_improvement_evaluations = ? WHERE id = ?')
+            ->execute([$newStreak, $campaignId]);
+
+        return $evaluationId;
     }
 
     /** @return list<array<string, mixed>> */
@@ -175,5 +216,28 @@ final class CampaignRepository
     public function existsActive(): bool
     {
         return $this->db->query("SELECT 1 FROM campaigns WHERE status = 'active' LIMIT 1")->fetchColumn() !== false;
+    }
+
+    /** Issue #85 corrective action (#86): has this specific business ever had a campaign of its own, any status, any time. */
+    public function existsForBusiness(int $businessId): bool
+    {
+        $statement = $this->db->prepare('SELECT 1 FROM campaigns WHERE business_id = ? LIMIT 1');
+        $statement->execute([$businessId]);
+
+        return $statement->fetchColumn() !== false;
+    }
+
+    /** Issue #85 corrective action (#87): every campaign created against this specific objective, any status, any time -- campaigns.objective_id already carries this directly. @return list<array<string, mixed>> */
+    public function forObjective(int $objectiveId): array
+    {
+        $statement = $this->db->prepare('SELECT * FROM campaigns WHERE objective_id = ? ORDER BY id DESC');
+        $statement->execute([$objectiveId]);
+
+        return array_map(static function (array $row): array {
+            $row['channels'] = json_decode((string) $row['channels'], true);
+            $row['schedule'] = json_decode((string) $row['schedule'], true);
+
+            return $row;
+        }, $statement->fetchAll());
     }
 }

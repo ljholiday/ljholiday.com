@@ -167,6 +167,7 @@ $app->container()->bind(AgentActionExecutor::class, static function (Container $
         $c->get(\LjHoliday\App\Business\ReferralRepository::class),
         $c->get(\LjHoliday\App\Agent\FunctionalAreaRepository::class),
         $c->get(\LjHoliday\App\Agent\EngineeringRegistryClient::class),
+        $c->get(\LjHoliday\App\Agent\FunctionalAreaMetricsService::class),
     );
 });
 $app->container()->bind(AgentService::class, static function (Container $c): AgentService {
